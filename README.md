@@ -137,11 +137,41 @@ exactly the tails that decide log loss. Platt on the blend was a statistical
 tie with plain clipping (paired bootstrap CI straddled zero), so the pipeline
 with fewer fitted parameters ships.
 
+## Runtime (confirmed)
+
+From the code submission format page:
+
+```
+/code_execution/            <- working directory
+├── data/                   <- read-only
+│   ├── niftis/{uid}.nii.gz
+│   └── submission_format.csv
+├── src/                    <- the zip unpacks HERE
+└── submission.csv          <- predictions go HERE
+```
+
+**The code lands in `src/` but the output belongs at the working-directory
+root.** Writing it next to the code gives a run that looks healthy in the logs
+and scores nothing.
+
+- **Python 3.12 only.** Dependencies are fixed by the runtime repo's
+  `pyproject.toml` / `uv.lock`; extra packages must be requested in advance
+  since there is no network access.
+- 3 hours for the full test set, 6 minutes for a smoke test. Current cost is
+  ~0.28 s/scan single-threaded, so the classical pipeline has enormous headroom.
+- One A100 (80GB), 24 vCPUs, 220GB RAM. The CNN path is viable at inference,
+  not just in training.
+- **Nothing about the test set may be logged** — no uids, no per-scan values.
+  The rules treat that as evidence samples were not scored independently, and
+  it is grounds for disqualification.
+
 ## Open questions
 
-- Runtime time and memory budget, and whether the execution container has a
-  GPU. Only matters for inference cost, since training happens locally and
-  weights ship inside the zip.
+- Whether the pickled model loads cleanly under the runtime's exact library
+  versions. Local dev is Python 3.13 / scikit-learn 1.9 / LightGBM 4.7, and the
+  container is Python 3.12 with whatever the runtime repo pins. Unpickling
+  estimators across scikit-learn versions is a known failure mode. Check the
+  runtime repo's lockfile and match it locally before trusting a submission.
 
 ## Setup
 

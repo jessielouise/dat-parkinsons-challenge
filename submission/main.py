@@ -10,13 +10,27 @@ and the file to fill in is submission_format.csv, columns `uid`,
 `is_pathologic` (placeholder value 0.5 per row). `uid` comes from that file;
 use direct paths built from it rather than globbing the data directory.
 
-STILL ASSUMED, not yet confirmed:
-  - the runtime time and memory budget
-  - whether GPU is available in the execution container (train-time GPU use is
-    fine regardless, since inference just loads baked-in weights)
+Runtime, confirmed from the code submission format page:
 
-Get this script running end to end against their harness with the dummy model
-BEFORE investing in modeling.
+    /code_execution/                <- working directory
+    |-- data/                       <- read-only
+    |   |-- niftis/{uid}.nii.gz
+    |   `-- submission_format.csv
+    |-- src/                        <- this zip is unpacked HERE, not at root
+    `-- submission.csv              <- write predictions HERE
+
+Note the two are not the same directory: the code lands in src/ but the output
+belongs at the working-directory root, one level up. Writing it beside the code
+produces a run that looks perfectly healthy in the logs and scores nothing.
+
+Budget: 3 hours for the full test set, 6 minutes for a smoke test, on 24 vCPUs
+with 220GB RAM and one A100. Python 3.12 only, no network, no root.
+
+Nothing about the test set may be logged -- not uids, not per-scan values, not
+counts of anything conditioned on the data. The rules treat that as evidence
+that samples were not processed independently, and it is grounds for
+disqualification. Progress logging is fine; logging is capped at 300 lines of
+300 characters anyway.
 """
 
 from __future__ import annotations
@@ -46,9 +60,10 @@ ROOT = Path("/code_execution")
 DATA_DIR = Path(os.environ.get("DAT_DATA_DIR", ROOT / "data"))
 NIFTI_DIR = DATA_DIR / "niftis"
 SUBMISSION_FORMAT = DATA_DIR / "submission_format.csv"
-OUTPUT_PATH = Path(
-    os.environ.get("DAT_OUTPUT_PATH", ROOT / "submission" / "submission.csv")
-)
+# Root of the working directory, NOT ROOT / "submission" / -- the spec puts
+# submission.csv at /code_execution/submission.csv while the code unpacks into
+# /code_execution/src/.
+OUTPUT_PATH = Path(os.environ.get("DAT_OUTPUT_PATH", ROOT / "submission.csv"))
 
 # Model weights are baked into the submission zip alongside this file.
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -56,6 +71,12 @@ ASSETS_DIR = Path(__file__).parent / "assets"
 # Confirmed column names from submission_format.csv / train_labels.csv.
 UID_COL = "uid"
 PRED_COL = "is_pathologic"
+
+# Prediction for a scan that could not be processed. The training base rate
+# (54.8% pathologic) rather than 0.5: under log loss the prior is the optimal
+# constant guess, and it is a property of the training set, so using it does
+# not depend on anything about the test set.
+FALLBACK_PROB = 0.548
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("dat")
@@ -94,7 +115,7 @@ def predict_one(model, nifti_path: Path) -> float:
     from this volume alone, with no reference to other test samples.
     """
     if model is None:
-        return 0.5
+        return FALLBACK_PROB
 
     from dat.features import extract, load_rois
     from dat.resample import normalize, resample_volume
@@ -120,17 +141,27 @@ def main() -> None:
     model = load_model()
 
     preds: list[float] = []
+    n_failed = 0
     for i, uid in enumerate(submission[UID_COL], start=1):
         path = NIFTI_DIR / f"{uid}.nii.gz"
         try:
             preds.append(float(predict_one(model, path)))
         except Exception:
-            # A single bad scan must never take down the whole run. Fall back to
-            # the base rate and keep going.
-            log.exception("Prediction failed for %s, falling back to 0.5", uid)
-            preds.append(0.5)
+            # A single bad scan must never take down the whole run. Fall back
+            # to the base rate and keep going.
+            #
+            # Deliberately NOT logging the uid or the traceback: both leak
+            # information about individual test examinations, which the rules
+            # treat as evidence that samples were not scored independently.
+            # The count alone is enough to notice something went wrong, and it
+            # is reported once at the end rather than per scan.
+            n_failed += 1
+            preds.append(FALLBACK_PROB)
         if i % 50 == 0:
             log.info("  %d/%d done", i, len(submission))
+
+    if n_failed:
+        log.warning("%d scan(s) fell back to the prior.", n_failed)
 
     submission[PRED_COL] = np.clip(preds, 1e-6, 1 - 1e-6)
 
