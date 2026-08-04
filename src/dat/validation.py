@@ -81,10 +81,13 @@ def leave_one_center_out(labels: pd.Series, groups: pd.Series):
 def report(y_true: np.ndarray, y_prob: np.ndarray) -> dict[str, float]:
     """Score a fold under several metrics.
 
-    The official metric is not yet confirmed, so track the plausible candidates
-    together and switch to optimizing whichever one the competition actually
-    uses. Note that AUC only cares about ranking while log loss and Brier
-    punish miscalibration, so the choice changes whether calibration matters.
+    **log_loss is the leaderboard metric.** AUROC is displayed on the
+    leaderboard for reference but does not affect standings or prizes. The
+    others are kept because they diagnose different things: AUC isolates
+    ranking quality (it is invariant to any monotone rescaling and so cannot
+    see calibration at all), while Brier and log loss both punish
+    miscalibration. A change that lifts AUC but raises log loss is a
+    regression here, and watching them side by side is how you notice.
     """
     from sklearn.metrics import (
         average_precision_score,

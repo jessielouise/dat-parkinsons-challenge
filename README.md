@@ -105,11 +105,40 @@ runtime example containing `niftis/`, `submission_format.csv`, and
   therefore a required first step for both the classical features and any CNN,
   not an optional refinement.
 
+## Metric: log loss
+
+Confirmed from the problem description. **Log loss ranks the leaderboard;
+AUROC is displayed for reference only and does not affect standings or
+prizes.** This shapes the modeling more than anything else about the task:
+
+- Log loss is unbounded on confident mistakes. Predicting 0.999 on a scan that
+  is actually normal costs 6.9, while a confident correct call earns almost
+  nothing. The score is dominated by the worst few predictions.
+- The labels are expert reads, and the organizers state that roughly one in
+  five DaT examinations is genuinely difficult to interpret. Some fraction of
+  the labels is therefore irreducibly ambiguous, and near-certain predictions
+  claim a confidence about the *annotator* the data cannot support. Hence the
+  clip bound in `dat.calibration`, which is tuned rather than guessed.
+- Ensembling helps more than it would under AUC: log loss is convex, so by
+  Jensen's inequality the loss of an average prediction never exceeds the
+  average of the losses.
+
+Current standing, nested grouped CV (`scripts/calibrate.py`):
+
+| pipeline | log loss | AUROC |
+|---|---|---|
+| constant base rate (0.548) | 0.688 | 0.500 |
+| LightGBM, raw | 0.520 | 0.878 |
+| LightGBM + Platt + clip | 0.442 | 0.877 |
+| **blend + clip (shipped)** | **0.427** | 0.884 |
+
+Isotonic calibration measured worse than both alternatives; it overfits
+exactly the tails that decide log loss. Platt on the blend was a statistical
+tie with plain clipping (paired bootstrap CI straddled zero), so the pipeline
+with fewer fitted parameters ships.
+
 ## Open questions
 
-- The official evaluation metric. `validation.report` tracks AUC, average
-  precision, log loss, and Brier until this is pinned down. Whether the metric
-  is rank-based or calibration-sensitive changes the modeling.
 - Runtime time and memory budget, and whether the execution container has a
   GPU. Only matters for inference cost, since training happens locally and
   weights ship inside the zip.

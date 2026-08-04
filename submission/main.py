@@ -77,9 +77,11 @@ def load_model():
 
     bundle = joblib.load(path)
     log.info(
-        "Loaded model with %d features, grouped CV auc=%.4f",
-        len(bundle["feature_cols"]),
-        bundle.get("cv", {}).get("auc", float("nan")),
+        "Loaded model with %d features, clip=%g, grouped CV log_loss=%.4f auc=%.4f",
+        len(bundle.feature_cols),
+        bundle.clip,
+        bundle.cv.get("log_loss", float("nan")),
+        bundle.cv.get("auc", float("nan")),
     )
     return bundle
 
@@ -102,9 +104,12 @@ def predict_one(model, nifti_path: Path) -> float:
     feats = extract(volume, load_rois())
 
     # Index by the stored column order, never by dict iteration order.
-    row = np.array([[feats.get(c, 0.0) for c in model["feature_cols"]]], dtype=np.float64)
+    row = np.array([[feats.get(c, 0.0) for c in model.feature_cols]], dtype=np.float64)
     row = np.nan_to_num(row, nan=0.0, posinf=0.0, neginf=0.0)
-    return float(model["model"].predict_proba(row)[0, 1])
+    # predict_proba on the bundle applies the calibrator and the clip, so the
+    # probability returned here is the one that was validated. Do not unwrap
+    # bundle.model and call it directly.
+    return float(model.predict_proba(row)[0])
 
 
 def main() -> None:
