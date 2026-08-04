@@ -28,6 +28,13 @@ ASSETS_SRC = REPO / "submission" / "assets"
 
 SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints"}
 
+# The pickle stays out of the bundle. It is the training-side artifact; the
+# runtime loads assets/model.json, which is version-independent. Shipping both
+# means a future edit could load the pickle in the container by accident, which
+# is exactly the fragility the JSON export exists to remove -- and it would
+# fail there, not here.
+SKIP_SUFFIXES = {".joblib", ".pkl"}
+
 
 def _add_tree(zf: zipfile.ZipFile, src: Path, prefix: str) -> int:
     count = 0
@@ -37,6 +44,8 @@ def _add_tree(zf: zipfile.ZipFile, src: Path, prefix: str) -> int:
         if not path.is_file():
             continue
         if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        if path.suffix in SKIP_SUFFIXES:
             continue
         zf.write(path, f"{prefix}/{path.relative_to(src).as_posix()}")
         count += 1

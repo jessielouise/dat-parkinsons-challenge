@@ -142,13 +142,27 @@ Notes on what didn't work:
   tails that decide log loss. Platt on the blend tied with plain clipping, so
   the version with fewer fitted parameters ships.
 
+## Model serialization
+
+The submission ships `assets/model.json`, not a pickle. A pickle encodes the
+internal layout of scikit-learn and LightGBM classes, which isn't a stable
+interface — and the model is fitted locally on Python 3.13 while the container
+runs 3.12 with the runtime's own pins. A submission that can't unpickle its own
+model scores nothing, and it's the one failure you can't see locally.
+
+Nothing here needs pickle: LightGBM has a stable text format, and a scaler plus
+logistic regression is arithmetic. `dat/portable.py` writes both as JSON and
+does the arithmetic in numpy. `scripts/export_model.py` re-verifies the export
+against the pickle over all 1362 training rows on every run — currently exact
+to 0.0.
+
+This removes the unpickling failure mode, not every version risk: scikit-learn
+is still imported (LightGBM does that itself), and LightGBM still parses its own
+booster text. Matching the runtime lockfile locally is still worth doing.
+
 ## Open questions
 
-- Whether the pickled model loads under the runtime's library versions. Local
-  dev is Python 3.13 / scikit-learn 1.9 / LightGBM 4.7 and the container is 3.12
-  with whatever the runtime repo pins. Unpickling estimators across
-  scikit-learn versions is a known failure mode — match the lockfile locally
-  before trusting a submission.
+- Nothing blocking. Next up is the 3D CNN on the registered cache.
 
 ## Setup
 

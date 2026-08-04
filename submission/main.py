@@ -89,14 +89,19 @@ def load_model():
     to a constant rather than crashing. That keeps a weightless zip a valid
     (if useless) submission, which is what makes it usable as a harness test.
     """
-    path = ASSETS_DIR / "model.joblib"
+    path = ASSETS_DIR / "model.json"
     if not path.exists():
         log.warning("No model at %s, running as a constant baseline.", path)
         return None
 
-    import joblib
+    # JSON, not joblib. A pickle encodes the internal layout of scikit-learn
+    # and LightGBM classes, which is not a stable interface across versions --
+    # and the model is fitted locally on Python 3.13 while this runs on 3.12
+    # with the runtime's own pins. The JSON form stores a LightGBM text booster
+    # plus plain arrays, so it cannot be broken by a dependency bump.
+    from dat.portable import load
 
-    bundle = joblib.load(path)
+    bundle = load(path)
     log.info(
         "Loaded model with %d features, clip=%g, grouped CV log_loss=%.4f auc=%.4f",
         len(bundle.feature_cols),
