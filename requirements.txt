@@ -18,3 +18,11 @@ lightgbm>=4.3
 # Plotting / EDA
 matplotlib>=3.8
 jupyter>=1.0
+
+# Deep learning (GPU path). torch's CUDA build is large (~2-3GB) and version
+# depends on your driver, so install it separately following
+# https://pytorch.org/get-started/locally/ rather than relying on this pin.
+# torchio wraps torch for exactly this use case: patch sampling, augmentation,
+# and dataloading for 3D medical volumes.
+# torch>=2.3
+torchio>=0.19

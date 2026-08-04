@@ -22,17 +22,22 @@ the dummy model BEFORE investing in modeling.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-# ASSUMED runtime layout.
+# ASSUMED runtime layout. The code-execution container always mounts data at
+# /code_execution/data, so DAT_DATA_DIR is only for local dry runs against
+# data living on an external drive (no space for it on the main disk).
 ROOT = Path("/code_execution")
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.environ.get("DAT_DATA_DIR", ROOT / "data"))
 NIFTI_DIR = DATA_DIR / "niftis"
 SUBMISSION_FORMAT = DATA_DIR / "submission_format.csv"
-OUTPUT_PATH = ROOT / "submission" / "submission.csv"
+OUTPUT_PATH = Path(
+    os.environ.get("DAT_OUTPUT_PATH", ROOT / "submission" / "submission.csv")
+)
 
 # Model weights are baked into the submission zip alongside this file.
 ASSETS_DIR = Path(__file__).parent / "assets"

@@ -52,21 +52,39 @@ its local CV.
 
 ## Approach
 
-No GPU available, so the plan leads with a classical pipeline rather than a 3D
-CNN. This suits DaT scans specifically: the clinical signal is striatal binding
-ratios in the caudate and putamen relative to a background region, which is
-feature extraction, not deep perception. A normal scan shows two symmetric
+A local GPU is available (no local disk space, so data and the venv live on an
+external drive, see below), which puts a 3D CNN on the table as a first-class
+option rather than a stretch goal. Still worth building the classical pipeline
+first: it's fast, interpretable, and a meaningful baseline to beat. DaT scans
+have a well-understood clinical signal, striatal binding ratios in the caudate
+and putamen relative to a background region. A normal scan shows two symmetric
 comma shapes, an abnormal one a shrunken blob with the putamen hit hardest.
 
 1. Extract specific binding ratios per region per hemisphere, plus
    putamen-to-caudate ratios and left/right asymmetry indices.
-2. Fit logistic regression and LightGBM on those features.
+2. Fit logistic regression and LightGBM on those features. This is the number
+   to beat.
 3. Validate with **center-grouped** folds, never random k-fold. See the
    docstring in `src/dat/validation.py` for why this matters more here than in
    most competitions.
-4. Stretch goal, contingent on free cloud GPU (Kaggle gives 30 GPU-hours/week):
-   a small 3D CNN or 2.5D slice ensemble, compared honestly against the
-   baseline under the same grouped CV.
+4. Train a small 3D CNN (or 2.5D slice ensemble) on the GPU, using `torchio`
+   for volume loading, patch sampling, and augmentation. Compare honestly
+   against the baseline under the same grouped CV before trusting it.
+
+## Working off an external drive
+
+No local disk space, so `data/`, the `.venv`, and trained weights should all
+live on the external drive rather than the main disk.
+
+- Set `DAT_DATA_DIR` to the drive path before running any script; `main.py`
+  and training code read it (falling back to `/code_execution/data`, the fixed
+  in-container path, when unset). Use an env var rather than a hardcoded path
+  since drive letters aren't stable across reboots or machines.
+- Create the venv on the drive too:
+  `python -m venv /path/on/drive/.venv`, or symlink `.venv` there.
+- `DAT_OUTPUT_PATH` similarly overrides where `main.py` writes its output CSV
+  for local dry runs, since `/code_execution/submission/` won't exist outside
+  the container.
 
 ## Open questions
 
