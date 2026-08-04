@@ -86,21 +86,47 @@ live on the external drive rather than the main disk.
   for local dry runs, since `/code_execution/submission/` won't exist outside
   the container.
 
+## Confirmed from the data
+
+Data lives on the external drive at `D:\DaT parkinsons Challenge`:
+`niftis_utCGpHE.zip` (1362 training scans, 660MB), `train_labels_JNDlMjr.csv`,
+and `smoke_test_data_2gePzfM.tar.gz`, which is the official code-execution
+runtime example containing `niftis/`, `submission_format.csv`, and
+`test_labels.csv`.
+
+- Columns are `uid` and `is_pathologic` (float 0.0/1.0 in training labels; the
+  submission format ships the same column filled with placeholder 0.5).
+- The runtime layout `data/niftis/{uid}.nii.gz` plus
+  `data/submission_format.csv` is confirmed by the smoke test bundle.
+- **Volumes are not on a common grid.** Shape, voxel spacing, and slice count
+  all vary per scan: a six-file sample ranged from 128x128x45 at 1.5mm to
+  256^3 at 2.46mm. Orientation is consistently RAS, so no flips or transposes
+  are needed, only resampling. Registration or resampling to a common space is
+  therefore a required first step for both the classical features and any CNN,
+  not an optional refinement.
+
 ## Open questions
 
-These are marked `ASSUMED` or `TODO` in the code and need confirming against
-the official competition pages, which require registration to read:
-
-- Exact runtime mount paths and submission format column names.
 - The official evaluation metric. `validation.report` tracks AUC, average
   precision, log loss, and Brier until this is pinned down. Whether the metric
   is rank-based or calibration-sensitive changes the modeling.
-- Runtime time and memory budget.
-- Whether released volumes are already spatially normalized to a template,
-  which determines how region definitions in `features.py` get built.
+- Runtime time and memory budget, and whether the execution container has a
+  GPU. Only matters for inference cost, since training happens locally and
+  weights ship inside the zip.
 
 ## Setup
 
 ```bash
 python -m venv .venv && .venv/Scripts/activate && pip install -r requirements.txt
 ```
+
+Point the code at the data on the external drive (PowerShell):
+
+```powershell
+$env:DAT_DATA_DIR = "D:\DaT parkinsons Challenge\smoke_test"
+$env:DAT_OUTPUT_PATH = "$env:TEMP\submission.csv"
+python submission\main.py
+```
+
+Running `main.py` against the extracted smoke test is the fastest way to check
+the harness end to end before touching the model.

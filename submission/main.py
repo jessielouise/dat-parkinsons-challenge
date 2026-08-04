@@ -1,22 +1,22 @@
 """Inference entrypoint for the DrivenData code-execution runtime.
 
 The runtime mounts test data read-only and runs this script with no network
-access. Based on the DrivenData community guidance, volumes are addressable at:
+access. Confirmed against the official smoke-test bundle
+(smoke_test_data_2gePzfM.tar.gz): volumes live at
 
     /code_execution/data/niftis/{uid}.nii.gz
 
-where `uid` comes from a row of the provided submission format file. Use direct
-paths built from those uids rather than globbing the data directory.
+and the file to fill in is submission_format.csv, columns `uid`,
+`is_pathologic` (placeholder value 0.5 per row). `uid` comes from that file;
+use direct paths built from it rather than globbing the data directory.
 
-ASSUMPTIONS TO VERIFY once you can read the official code-submission page:
-  - the exact mount paths below
-  - the submission format's column names (uid column, prediction column)
-  - whether the expected prediction is a probability or a hard label
+STILL ASSUMED, not yet confirmed:
   - the runtime time and memory budget
+  - whether GPU is available in the execution container (train-time GPU use is
+    fine regardless, since inference just loads baked-in weights)
 
-Everything marked ASSUMED is a guess and should be corrected before the first
-real submission. Get this script running end to end against their harness with
-the dummy model BEFORE investing in modeling.
+Get this script running end to end against their harness with the dummy model
+BEFORE investing in modeling.
 """
 
 from __future__ import annotations
@@ -28,9 +28,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-# ASSUMED runtime layout. The code-execution container always mounts data at
-# /code_execution/data, so DAT_DATA_DIR is only for local dry runs against
-# data living on an external drive (no space for it on the main disk).
+# Confirmed runtime layout (see smoke test bundle). The code-execution
+# container always mounts data at /code_execution/data, so DAT_DATA_DIR is only
+# for local dry runs against data living on an external drive (no space for it
+# on the main disk).
 ROOT = Path("/code_execution")
 DATA_DIR = Path(os.environ.get("DAT_DATA_DIR", ROOT / "data"))
 NIFTI_DIR = DATA_DIR / "niftis"
@@ -42,9 +43,9 @@ OUTPUT_PATH = Path(
 # Model weights are baked into the submission zip alongside this file.
 ASSETS_DIR = Path(__file__).parent / "assets"
 
-# ASSUMED column names.
+# Confirmed column names from submission_format.csv / train_labels.csv.
 UID_COL = "uid"
-PRED_COL = "prediction"
+PRED_COL = "is_pathologic"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("dat")

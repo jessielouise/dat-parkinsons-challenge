@@ -18,10 +18,15 @@ spared. So the discriminative features are roughly:
 
 None of this needs a GPU.
 
-STATUS: skeleton. The region definitions require either an atlas registration
-step or a data-driven localization, and which one is practical depends on
-whether the released volumes are already spatially normalized. Fill this in
-after EDA confirms the volume geometry.
+CONFIRMED FROM EDA (smoke test bundle): volumes are NOT on a common grid.
+Shape, voxel spacing, and slice count all vary per scan, e.g. 128x128x45 at
+1.5mm isotropic-ish up to 256^3 at 2.46mm. Orientation is consistently RAS
+though, so no flips/transposes needed, only resampling. This means region
+definitions cannot be a fixed voxel mask: either register each volume to a
+template (e.g. MNI, or a striatal atlas built for DaT-SPECT) before measuring
+regions, or resample every volume to a common isotropic grid first and use a
+mask defined on that grid. Registration is the more standard approach for
+SPECT quantification and worth doing properly rather than approximating.
 """
 
 from __future__ import annotations
