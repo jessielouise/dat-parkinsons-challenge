@@ -132,6 +132,25 @@ Current standing, nested grouped CV (`scripts/calibrate.py`):
 | LightGBM + Platt + clip | 0.442 | 0.877 |
 | blend + clip | 0.427 | 0.884 |
 | **+ template registration (shipped)** | **0.380** | 0.909 |
+| + mirror TTA (shipped, but a tie) | 0.376 | 0.911 |
+
+Mirror augmentation was tried in four forms — averaging the two views'
+features, averaging their predictions, stacking mirrored rows into training,
+and prediction-averaging on top of that. **All four are statistical ties**
+(paired bootstrap CIs all straddle zero). The reason is measurable: the two
+views correlate at a median of 0.995 across features, so the pipeline is
+already close to symmetric and there is almost no independent noise for
+averaging to cancel.
+
+Prediction-averaging ships anyway — it has the best point estimate on all
+three metrics, averaging is weakly beneficial under a convex loss, and it costs
+0.3 s/scan against a 3-hour budget. But it is **not** a demonstrated gain, and
+it should be the first thing dropped if it ever complicates something.
+
+One real finding did fall out: `putamen_caudate_left` correlates only **0.217**
+between the two views, against >0.93 for every other feature. It is a ratio
+whose denominator can approach zero, and it is mostly noise. Worth either
+stabilizing the denominator or dropping it.
 
 Isotonic calibration measured worse than both alternatives; it overfits
 exactly the tails that decide log loss. Platt on the blend was a statistical

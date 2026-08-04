@@ -118,6 +118,7 @@ def predict_one(model, nifti_path: Path) -> float:
         return FALLBACK_PROB
 
     from dat.features import extract, load_rois
+    from dat.mirror import mirrored_features
     from dat.register import load_template, register_to_template
     from dat.resample import normalize, resample_volume
 
@@ -126,18 +127,27 @@ def predict_one(model, nifti_path: Path) -> float:
     #   1. resample onto the common grid, anchored on the bright-voxel centroid
     #   2. align that onto the shipped template by cross-correlation
     #   3. score ROIs that were themselves defined in the aligned space
+    rois = load_rois()
+    template = load_template()
+
     resampled = resample_volume(nifti_path)
     volume = normalize(resampled.data)
-    volume, _ = register_to_template(volume, load_template())
-    feats = extract(volume, load_rois())
+    volume, _ = register_to_template(volume, template)
+
+    # Two views: the volume as-is, and its left-right mirror scored through the
+    # same (slightly asymmetric) masks and mapped back into the original frame.
+    views = [extract(volume, rois), mirrored_features(volume, rois, template)]
 
     # Index by the stored column order, never by dict iteration order.
-    row = np.array([[feats.get(c, 0.0) for c in model.feature_cols]], dtype=np.float64)
-    row = np.nan_to_num(row, nan=0.0, posinf=0.0, neginf=0.0)
-    # predict_proba on the bundle applies the calibrator and the clip, so the
-    # probability returned here is the one that was validated. Do not unwrap
-    # bundle.model and call it directly.
-    return float(model.predict_proba(row)[0])
+    rows = np.array(
+        [[f.get(c, 0.0) for c in model.feature_cols] for f in views], dtype=np.float64
+    )
+    rows = np.nan_to_num(rows, nan=0.0, posinf=0.0, neginf=0.0)
+
+    # Average the raw scores, then calibrate once. Averaging after calibration
+    # would be a different (and unvalidated) operation, since the clip is
+    # non-linear.
+    return float(model.calibrate(model.raw_proba(rows).mean(keepdims=True))[0])
 
 
 def main() -> None:

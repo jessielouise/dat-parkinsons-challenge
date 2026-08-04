@@ -197,9 +197,19 @@ class CalibratedModel:
     feature_cols: list[str]
     cv: dict[str, float]
 
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
-        raw = self.model.predict_proba(X)[:, 1]
+    def raw_proba(self, X: np.ndarray) -> np.ndarray:
+        """Uncalibrated P(pathologic). Exposed so that callers averaging several
+        views can average *before* calibrating: the calibrator and clip are
+        non-linear, so averaging after them is not the same operation, and the
+        validated pipeline averages first."""
+        return self.model.predict_proba(X)[:, 1]
+
+    def calibrate(self, raw: np.ndarray) -> np.ndarray:
+        """Apply the fitted calibrator and clip to raw scores."""
         return apply_clip(self.calibrator.predict(raw), self.clip)
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        return self.calibrate(self.raw_proba(X))
 
 
 def oof_scores(
