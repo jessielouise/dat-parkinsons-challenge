@@ -1,0 +1,68 @@
+"""Package submission/ plus the src/dat library and trained weights into a zip.
+
+Run this to produce submission.zip for upload. Keeping it a script (rather than
+zipping by hand) means the bundle is reproducible and you cannot forget to
+include the library code that main.py imports.
+
+Usage:
+    python scripts/build_submission.py
+"""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+OUT = REPO / "submission.zip"
+
+# The runtime unzips this and runs main.py from the archive root, so main.py
+# must sit at the top level with its imports resolvable beside it.
+INCLUDE = [
+    (REPO / "submission" / "main.py", "main.py"),
+]
+
+# Vendor the library in next to main.py.
+LIB_SRC = REPO / "src" / "dat"
+ASSETS_SRC = REPO / "submission" / "assets"
+
+SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints"}
+
+
+def _add_tree(zf: zipfile.ZipFile, src: Path, prefix: str) -> int:
+    count = 0
+    if not src.exists():
+        return count
+    for path in sorted(src.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        zf.write(path, f"{prefix}/{path.relative_to(src).as_posix()}")
+        count += 1
+    return count
+
+
+def main() -> None:
+    if OUT.exists():
+        OUT.unlink()
+
+    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as zf:
+        for src, arcname in INCLUDE:
+            if not src.exists():
+                raise FileNotFoundError(f"Required file missing: {src}")
+            zf.write(src, arcname)
+
+        n_lib = _add_tree(zf, LIB_SRC, "dat")
+        n_assets = _add_tree(zf, ASSETS_SRC, "assets")
+
+    size_mb = OUT.stat().st_size / 1e6
+    print(f"Wrote {OUT} ({size_mb:.1f} MB)")
+    print(f"  library files: {n_lib}")
+    print(f"  asset files:   {n_assets}")
+    if n_assets == 0:
+        print("  WARNING: no trained weights bundled, this will run as a constant baseline.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,20 @@
+# Local development environment.
+# NOTE: the code-execution runtime has its own fixed image. Do not assume these
+# versions are available at inference time. Once you can read the competition's
+# runtime spec, pin this file to match it, or vendor anything extra into the
+# submission zip.
+
+# Imaging
+nibabel>=5.2
+SimpleITK>=2.3
+scipy>=1.13
+
+# Core
+numpy>=1.26
+pandas>=2.2
+scikit-learn>=1.5
+lightgbm>=4.3
+
+# Plotting / EDA
+matplotlib>=3.8
+jupyter>=1.0

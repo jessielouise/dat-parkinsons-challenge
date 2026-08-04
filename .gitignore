@@ -1,0 +1,38 @@
+# Competition data. NEVER commit these.
+# The DrivenData data agreement requires deleting all local data after the
+# competition ends, and the scans are patient imaging. Nothing under data/
+# or any NIfTI file may enter git history.
+data/
+*.nii
+*.nii.gz
+*.dcm
+*.dicom
+
+# Trained weights and large artifacts (keep out of git; ship via submission zip)
+models/
+*.pt
+*.pth
+*.pkl
+*.joblib
+*.onnx
+
+# Built submission bundles
+submission.zip
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
