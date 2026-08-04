@@ -16,6 +16,13 @@ models/
 *.joblib
 *.onnx
 
+# Build artifacts derived FROM the competition data. rois.npz embeds a mean
+# template image computed over all 1362 patient scans; that is derived data,
+# and this repository is public. Regenerate it locally with
+# scripts/build_rois.py, which is committed. Assets are build outputs, not
+# source, and build_submission.py picks them up from disk.
+submission/assets/
+
 # Built submission bundles
 submission.zip
 dist/

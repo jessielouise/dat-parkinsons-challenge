@@ -23,10 +23,20 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# In the submission zip the dat package sits beside this file; in the repo it
+# lives under src/. Make both work so the same script is testable locally and
+# runnable in the container.
+_HERE = Path(__file__).resolve().parent
+for _candidate in (_HERE, _HERE.parent / "src"):
+    if (_candidate / "dat").is_dir():
+        sys.path.insert(0, str(_candidate))
+        break
 
 # Confirmed runtime layout (see smoke test bundle). The code-execution
 # container always mounts data at /code_execution/data, so DAT_DATA_DIR is only
@@ -54,28 +64,47 @@ log = logging.getLogger("dat")
 def load_model():
     """Load trained artifacts from ASSETS_DIR.
 
-    Returns None while this is still a stub, which makes predict_one fall back
-    to a constant. Replace with real deserialization once training exists.
+    Returns None if the bundle has no model, which makes predict_one fall back
+    to a constant rather than crashing. That keeps a weightless zip a valid
+    (if useless) submission, which is what makes it usable as a harness test.
     """
-    if not ASSETS_DIR.exists():
-        log.warning("No assets directory at %s, running as a constant baseline.", ASSETS_DIR)
+    path = ASSETS_DIR / "model.joblib"
+    if not path.exists():
+        log.warning("No model at %s, running as a constant baseline.", path)
         return None
-    # e.g. return joblib.load(ASSETS_DIR / "model.joblib")
-    return None
+
+    import joblib
+
+    bundle = joblib.load(path)
+    log.info(
+        "Loaded model with %d features, grouped CV auc=%.4f",
+        len(bundle["feature_cols"]),
+        bundle.get("cv", {}).get("auc", float("nan")),
+    )
+    return bundle
 
 
 def predict_one(model, nifti_path: Path) -> float:
-    """Return P(abnormal) for a single scan.
+    """Return P(pathologic) for a single scan.
 
-    Each test sample must be processed independently. Do not use statistics
-    computed across the test set, the competition rules forbid it.
+    Each test sample is processed independently, as the rules require: the
+    resampling anchor, intensity normalization, and every feature are computed
+    from this volume alone, with no reference to other test samples.
     """
     if model is None:
         return 0.5
 
-    # Real pipeline will go here, mirroring src/dat/features.py exactly so that
-    # train-time and inference-time feature extraction cannot drift apart.
-    raise NotImplementedError("Wire up feature extraction and model scoring.")
+    from dat.features import extract, load_rois
+    from dat.resample import normalize, resample_volume
+
+    resampled = resample_volume(nifti_path)
+    volume = normalize(resampled.data)
+    feats = extract(volume, load_rois())
+
+    # Index by the stored column order, never by dict iteration order.
+    row = np.array([[feats.get(c, 0.0) for c in model["feature_cols"]]], dtype=np.float64)
+    row = np.nan_to_num(row, nan=0.0, posinf=0.0, neginf=0.0)
+    return float(model["model"].predict_proba(row)[0, 1])
 
 
 def main() -> None:
