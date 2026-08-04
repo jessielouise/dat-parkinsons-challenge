@@ -32,7 +32,11 @@ DATA_DIR = Path(os.environ.get("DAT_DATA_DIR", "data"))
 
 
 def build_feature_table() -> pd.DataFrame:
-    X = np.load(DATA_DIR / "cache_train.npy", mmap_mode="r")
+    # The REGISTERED cache, matching what inference does: resample, align to
+    # the template, then measure. Features built from the unregistered cache
+    # would be a different quantity than main.py computes, and the mismatch is
+    # silent -- both produce plausible numbers.
+    X = np.load(DATA_DIR / "cache_train_reg.npy", mmap_mode="r")
     uids = pd.read_csv(DATA_DIR / "cache_train.csv")["uid"]
     rois = load_rois()
 

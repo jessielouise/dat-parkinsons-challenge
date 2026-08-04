@@ -130,12 +130,29 @@ Current standing, nested grouped CV (`scripts/calibrate.py`):
 | constant base rate (0.548) | 0.688 | 0.500 |
 | LightGBM, raw | 0.520 | 0.878 |
 | LightGBM + Platt + clip | 0.442 | 0.877 |
-| **blend + clip (shipped)** | **0.427** | 0.884 |
+| blend + clip | 0.427 | 0.884 |
+| **+ template registration (shipped)** | **0.380** | 0.909 |
 
 Isotonic calibration measured worse than both alternatives; it overfits
 exactly the tails that decide log loss. Platt on the blend was a statistical
 tie with plain clipping (paired bootstrap CI straddled zero), so the pipeline
 with fewer fitted parameters ships.
+
+## Pipeline order
+
+Each stage consumes the previous one's output, and the ROI masks must be built
+in the same space the features are later measured in:
+
+```bash
+python scripts/scan_geometry.py            # -> geometry.csv
+python scripts/preprocess.py               # -> cache_train.npy   (anchor only)
+python scripts/build_registered_cache.py   # -> cache_train_reg.npy + template
+python scripts/build_rois.py --cache cache_train_reg.npy
+python scripts/baseline.py                 # -> features.csv
+python scripts/calibrate.py                # picks the calibration arm
+python scripts/train_final.py              # -> assets/model.joblib
+python scripts/build_submission.py         # -> submission.zip
+```
 
 ## Runtime (confirmed)
 

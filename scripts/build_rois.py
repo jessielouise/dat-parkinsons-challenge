@@ -18,6 +18,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -28,7 +29,13 @@ from scipy import ndimage
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 DATA_DIR = Path(os.environ.get("DAT_DATA_DIR", "data"))
-OUT = Path(__file__).resolve().parent.parent / "submission" / "assets" / "rois.npz"
+ASSETS = Path(__file__).resolve().parent.parent / "submission" / "assets"
+
+# The cache is selectable so that masks can be rebuilt in a different aligned
+# space (see scripts/build_registered_cache.py) and compared against the
+# current ones without overwriting the asset that is currently shipping.
+# Masks and the volumes they are applied to must come from the SAME space --
+# mixing them is silent and produces plausible-looking nonsense.
 
 # Candidate thresholds, as a fraction of the template peak. The script picks
 # the lowest one that cleanly separates the two striata: lower captures more of
@@ -44,7 +51,13 @@ MIN_COMPONENT_VOX = 100
 
 
 def main() -> None:
-    cache = DATA_DIR / "cache_train.npy"
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cache", default="cache_train.npy", help="Cache file under DAT_DATA_DIR.")
+    ap.add_argument("--out", default=str(ASSETS / "rois.npz"))
+    args = ap.parse_args()
+
+    OUT = Path(args.out)
+    cache = DATA_DIR / args.cache
     X = np.load(cache, mmap_mode="r")
     print(f"Building template from {X.shape[0]} scans (labels not used)")
 

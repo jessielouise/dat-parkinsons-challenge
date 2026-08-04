@@ -118,10 +118,17 @@ def predict_one(model, nifti_path: Path) -> float:
         return FALLBACK_PROB
 
     from dat.features import extract, load_rois
+    from dat.register import load_template, register_to_template
     from dat.resample import normalize, resample_volume
 
+    # Three stages, and all three must match how the training features were
+    # built or the model is reading different quantities than it was fit on:
+    #   1. resample onto the common grid, anchored on the bright-voxel centroid
+    #   2. align that onto the shipped template by cross-correlation
+    #   3. score ROIs that were themselves defined in the aligned space
     resampled = resample_volume(nifti_path)
     volume = normalize(resampled.data)
+    volume, _ = register_to_template(volume, load_template())
     feats = extract(volume, load_rois())
 
     # Index by the stored column order, never by dict iteration order.
