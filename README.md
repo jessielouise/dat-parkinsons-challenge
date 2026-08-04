@@ -122,9 +122,22 @@ Notes on what didn't work:
   0.995 across features, so there's almost no independent noise to cancel.
   Prediction-averaging ships anyway on point estimates and cost, but it's not a
   demonstrated gain and should be the first thing dropped.
-- One real finding from that: `putamen_caudate_left` correlates only 0.217
-  between views, against >0.93 for everything else. It's a ratio whose
-  denominator can approach zero. Worth stabilizing or dropping.
+- That did surface a real defect: `putamen_caudate_left` correlated only 0.217
+  between views, against >0.93 for everything else, and ranged over
+  [-22.5, +80.5]. It was a ratio of SBRs, and SBR is background-subtracted, so
+  on a severely degenerated scan the denominator approaches zero — 14 training
+  scans have caudate uptake *below* the reference region, flipping its sign.
+  Replaced with a bounded normalized difference `(p - c) / (|p| + |c|)`, which
+  correlates 0.988 between views and keeps the signal (univariate AUC 0.563 vs
+  0.571). A raw-mean ratio was also stable but lost most of the signal
+  (AUC 0.516) by not subtracting background.
+
+  Worth knowing what this did and didn't buy: single models improved clearly
+  (LightGBM alone 0.469 → 0.434, +Platt 0.442 → 0.408), but the shipped blend
+  was unchanged at 0.380. The logistic half was being hurt by the outliers and
+  the blend was already absorbing it. The fix is still right — a feature that
+  disagrees with itself by 80x is a liability on unseen centers regardless of
+  what CV says today — but it is a robustness fix, not a scoring gain.
 - Isotonic calibration measured worse than both alternatives; it overfits the
   tails that decide log loss. Platt on the blend tied with plain clipping, so
   the version with fewer fitted parameters ships.

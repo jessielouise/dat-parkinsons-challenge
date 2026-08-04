@@ -85,18 +85,35 @@ def derived(sbr: dict[str, float]) -> dict[str, float]:
     cl, cr = sbr["sbr_caudate_left"], sbr["sbr_caudate_right"]
     pl, pr = sbr["sbr_putamen_left"], sbr["sbr_putamen_right"]
 
-    def safe_ratio(a: float, b: float) -> float:
-        return a / b if abs(b) > 1e-6 else 0.0
+    def contrast(a: float, b: float) -> float:
+        """Normalized difference, bounded in [-1, 1].
+
+        Used instead of the plain ratio a/b. Both express "how does a compare
+        to b", but a ratio of specific binding ratios has a denominator that
+        genuinely approaches zero: SBR is background-subtracted, and on a
+        severely degenerated scan caudate uptake approaches the reference
+        region (14 training scans actually fall below it, giving a negative
+        denominator and a sign flip).
+
+        The damage was measurable. Scoring a scan and its mirror image, which
+        should agree closely, the old putamen_caudate_left correlated at 0.217
+        between the two views against >0.93 for every other feature, and ranged
+        over [-22.5, +80.5]. A handful of near-zero denominators dominated it.
+        The bounded form correlates at 0.988 while retaining the signal
+        (univariate AUC 0.563 vs 0.571 for the ratio).
+        """
+        denom = abs(a) + abs(b)
+        return 0.0 if denom < 1e-6 else (a - b) / denom
 
     def asymmetry(a: float, b: float) -> float:
         denom = abs(a) + abs(b)
         return 0.0 if denom < 1e-6 else abs(a - b) / (denom / 2)
 
     return {
-        # Putamen degenerates before caudate, so this ratio drops in disease
-        # even when overall uptake is still within a normal range.
-        "putamen_caudate_left": safe_ratio(pl, cl),
-        "putamen_caudate_right": safe_ratio(pr, cr),
+        # Putamen degenerates before caudate, so this goes more negative in
+        # disease even when overall uptake is still within a normal range.
+        "putamen_caudate_left": contrast(pl, cl),
+        "putamen_caudate_right": contrast(pr, cr),
         "caudate_asymmetry": asymmetry(cl, cr),
         "putamen_asymmetry": asymmetry(pl, pr),
         # Disease frequently starts on one side, so the worse hemisphere is
