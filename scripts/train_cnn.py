@@ -103,7 +103,9 @@ def train_one(
             loss.backward()
             opt.step()
             sched.step()
-            total += float(loss)
+            # detach before converting: float() on a grad-tracking tensor keeps
+            # the autograd graph alive across the epoch's accumulation and warns.
+            total += loss.detach().item()
         if (epoch + 1) % 10 == 0:
             print(f"    epoch {epoch + 1}/{epochs}  loss={total / steps:.4f}", flush=True)
     return model
