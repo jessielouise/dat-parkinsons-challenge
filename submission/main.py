@@ -112,12 +112,54 @@ def load_model():
     return bundle
 
 
-def predict_one(model, nifti_path: Path) -> float:
+def load_ensemble():
+    """Load the CNN and the blend configuration, or None if not bundled.
+
+    Returns None rather than raising when the CNN assets are absent, so the
+    classical model alone remains a valid submission. That matters: if torch is
+    unavailable or the weights fail to load in the container, falling back to a
+    0.38 pipeline is far better than failing the run outright.
+    """
+    weights = ASSETS_DIR / "cnn.pt"
+    config = ASSETS_DIR / "ensemble.json"
+    if not weights.exists() or not config.exists():
+        log.info("No CNN assets bundled, using the classical model alone.")
+        return None
+
+    import json
+
+    cfg = json.loads(config.read_text(encoding="utf-8"))
+
+    try:
+        import torch
+
+        from dat.cnn import load_weights
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = load_weights(weights, device=device)
+    except Exception:
+        # Deliberately not re-raising: a torch/CUDA problem in the container
+        # should degrade to the classical model, not lose the whole submission.
+        log.exception("Could not load the CNN; falling back to the classical model.")
+        return None
+
+    log.info(
+        "Loaded CNN on %s, blend weight %.2f, clip %.3f, grouped CV log_loss=%.4f",
+        device,
+        cfg["cnn_weight"],
+        cfg["clip"],
+        cfg.get("cv", {}).get("log_loss", float("nan")),
+    )
+    return {"model": model, "device": device, **cfg}
+
+
+def predict_one(model, nifti_path: Path, ensemble=None) -> float:
     """Return P(pathologic) for a single scan.
 
     Each test sample is processed independently, as the rules require: the
     resampling anchor, intensity normalization, and every feature are computed
-    from this volume alone, with no reference to other test samples.
+    from this volume alone, with no reference to other test samples. The CNN
+    likewise sees one volume at a time and carries no state between scans.
     """
     if model is None:
         return FALLBACK_PROB
@@ -149,10 +191,45 @@ def predict_one(model, nifti_path: Path) -> float:
     )
     rows = np.nan_to_num(rows, nan=0.0, posinf=0.0, neginf=0.0)
 
-    # Average the raw scores, then calibrate once. Averaging after calibration
-    # would be a different (and unvalidated) operation, since the clip is
-    # non-linear.
-    return float(model.calibrate(model.raw_proba(rows).mean(keepdims=True))[0])
+    classical = float(model.raw_proba(rows).mean())
+
+    if ensemble is None:
+        # Classical model alone: apply its own calibrator and clip.
+        return float(model.calibrate(np.array([classical]))[0])
+
+    # Blend raw probabilities, then bound once. The blend weight (0.7 on the
+    # CNN) came from a broad, flat optimum in scripts/blend_cnn.py -- 0.6, 0.7
+    # and 0.8 all land within 0.003 -- so it is not perched on a noise spike.
+    cnn_prob = _cnn_probability(ensemble, volume)
+    w = float(ensemble["cnn_weight"])
+    blended = (1.0 - w) * classical + w * cnn_prob
+
+    # The clip is 0.01 although cross-validation prefers 0. That costs 0.0003
+    # on CV and bounds the worst single-scan loss at 4.6 instead of 13.8. The
+    # first leaderboard submission came back 0.025 worse than its cross-
+    # validated log loss at matching AUROC, i.e. overconfident on unseen data,
+    # so cheap insurance against a confident error is worth more than the
+    # in-sample optimum suggests.
+    bound = float(ensemble["clip"])
+    return float(np.clip(blended, bound, 1.0 - bound))
+
+
+def _cnn_probability(ensemble, volume: np.ndarray) -> float:
+    """Score one registered volume with the CNN, averaging the mirror view.
+
+    Mirror-averaged in logit space, matching how the out-of-fold predictions
+    that chose the blend weight were produced. Scoring differently here than in
+    training would silently invalidate that weight.
+    """
+    import torch
+
+    model = ensemble["model"]
+    device = ensemble["device"]
+    with torch.no_grad():
+        t = torch.from_numpy(np.ascontiguousarray(volume, dtype=np.float32))
+        t = t.unsqueeze(0).unsqueeze(0).to(device)
+        logit = 0.5 * (model(t) + model(torch.flip(t, dims=[2])))
+        return float(torch.sigmoid(logit).item())
 
 
 def main() -> None:
@@ -161,13 +238,14 @@ def main() -> None:
     log.info("Got %d rows to predict.", len(submission))
 
     model = load_model()
+    ensemble = load_ensemble()
 
     preds: list[float] = []
     n_failed = 0
     for i, uid in enumerate(submission[UID_COL], start=1):
         path = NIFTI_DIR / f"{uid}.nii.gz"
         try:
-            preds.append(float(predict_one(model, path)))
+            preds.append(float(predict_one(model, path, ensemble)))
         except Exception:
             # A single bad scan must never take down the whole run. Fall back
             # to the base rate and keep going.
