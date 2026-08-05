@@ -38,11 +38,20 @@ from functools import lru_cache
 import numpy as np
 from scipy import ndimage
 
-# Ceiling on the correction, in voxels of the 2mm common grid. The first-pass
-# anchor is good to a few voxels, so a peak further out than this is a spurious
-# correlation maximum (typically a scan whose field of view clips the brain)
-# rather than a real misalignment worth applying.
-MAX_SHIFT = 12
+# Ceiling on the correction, in voxels of the 2mm common grid.
+#
+# Was 12, which truncated 26 of the 1362 training scans: their correlation peak
+# sat on the window edge, so they were displaced by "as far as the search could
+# look" rather than by an estimate. Those scans share a cause -- a truncated
+# acquisition, fov_z 154mm against 375mm for the rest, so the brain runs off the
+# edge of the field and the first-pass intensity anchor lands far from the
+# striatum. They scored 0.419 log loss against 0.319 for everything else.
+#
+# 24 fixes it outright: all 26 then find an interior peak, and the mean
+# correction converges (7.5 voxels at both 24 and 32). The wider window is free
+# for everyone else -- all 1336 previously-unclipped scans return a
+# bit-identical shift, so nothing that was working changes.
+MAX_SHIFT = 24
 
 
 def _zero_mean(x: np.ndarray) -> np.ndarray:
@@ -111,15 +120,40 @@ def estimate_shift(
     return -shift
 
 
+def is_clipped(shift: np.ndarray, max_shift: int = MAX_SHIFT, tol: float = 0.51) -> bool:
+    """True if the correlation peak sat on the edge of the search window.
+
+    A peak at the boundary means the true optimum is outside the window, so the
+    returned shift is not an estimate of anything -- it is just the furthest the
+    search was allowed to look. Applying it moves the volume by a large,
+    essentially arbitrary amount, which is worse than not registering at all.
+    About 25 of the 1362 training scans hit this, typically ones whose field of
+    view clips the brain so the correlation surface has no interior maximum.
+    """
+    return bool(np.any(np.abs(shift) >= max_shift - tol))
+
+
 def register_to_template(
-    volume: np.ndarray, template: np.ndarray, max_shift: int = MAX_SHIFT, order: int = 1
+    volume: np.ndarray,
+    template: np.ndarray,
+    max_shift: int = MAX_SHIFT,
+    order: int = 1,
+    fallback_on_clip: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Align a volume onto the template. Returns (aligned, applied_shift).
 
     Linear interpolation for the same reason as in resample.py: SPECT is smooth
     and low resolution, and higher-order splines ring around the striatal peak.
+
+    With fallback_on_clip, a boundary peak is discarded and the volume is left
+    on its first-pass intensity anchor rather than being displaced by a bogus
+    correction. Defaults to off because switching it on changes the cached
+    features for those scans, which invalidates the current cross-validated
+    numbers until the cache and features are rebuilt.
     """
     shift = estimate_shift(volume, template, max_shift=max_shift)
+    if fallback_on_clip and is_clipped(shift, max_shift):
+        return np.asarray(volume, dtype=np.float32), np.zeros(3)
     aligned = ndimage.shift(volume, shift, order=order, mode="constant", cval=0.0)
     return aligned.astype(np.float32), shift
 

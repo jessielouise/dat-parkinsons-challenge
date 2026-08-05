@@ -124,6 +124,37 @@ def target_affine(anchor_world: np.ndarray, spacing: float, shape: tuple[int, in
     return affine
 
 
+def sample_grid(
+    data: np.ndarray,
+    affine: np.ndarray,
+    center_world: np.ndarray,
+    spacing: float,
+    shape: tuple[int, int, int],
+    order: int = 1,
+) -> np.ndarray:
+    """Sample source voxels onto an axis-aligned grid centred on a world point.
+
+    Split out from resample_volume so a second, finer grid can be placed at a
+    centre computed elsewhere -- specifically the registration-corrected
+    striatal centre, which is only known after a first pass at coarse
+    resolution. Interpolating the already-resampled coarse volume instead would
+    add no detail: resolution has to come from the original voxels.
+    """
+    tgt = target_affine(center_world, spacing, shape)
+    # Map target voxel -> world -> source voxel in one matrix.
+    vox2vox = np.linalg.inv(affine) @ tgt
+    out = ndimage.affine_transform(
+        data,
+        matrix=vox2vox[:3, :3],
+        offset=vox2vox[:3, 3],
+        output_shape=shape,
+        order=order,
+        mode="constant",
+        cval=0.0,
+    )
+    return out.astype(np.float32)
+
+
 def resample_volume(
     path: Path,
     spacing: float = TARGET_SPACING,
@@ -141,23 +172,10 @@ def resample_volume(
     data = np.asarray(img.dataobj, dtype=np.float32)
 
     anchor = intensity_anchor(data, img.affine)
-    tgt = target_affine(anchor, spacing, shape)
-
-    # Map target voxel -> world -> source voxel in one matrix.
-    vox2vox = np.linalg.inv(img.affine) @ tgt
-
-    out = ndimage.affine_transform(
-        data,
-        matrix=vox2vox[:3, :3],
-        offset=vox2vox[:3, 3],
-        output_shape=shape,
-        order=order,
-        mode="constant",
-        cval=0.0,
-    )
+    out = sample_grid(data, img.affine, anchor, spacing, shape, order=order)
 
     return Resampled(
-        data=out.astype(np.float32),
+        data=out,
         anchor_world=anchor,
         source_shape=tuple(int(s) for s in data.shape),
         source_zooms=tuple(float(z) for z in img.header.get_zooms()[:3]),

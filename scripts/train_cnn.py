@@ -38,8 +38,8 @@ from dat.cnn import DaTNet, augment, predict_logits, save_weights  # noqa: E402
 from dat.validation import grouped_folds, infer_center, report  # noqa: E402
 
 
-def load_data(data_dir: Path):
-    X = np.load(data_dir / "cache_train_reg.npy", mmap_mode="r")
+def load_data(data_dir: Path, cache: str = "cache_train_reg.npy"):
+    X = np.load(data_dir / cache, mmap_mode="r")
     uids = pd.read_csv(data_dir / "cache_train.csv")["uid"]
     labels = pd.read_csv(data_dir / "train_labels_JNDlMjr.csv").set_index("uid")["is_pathologic"]
     geometry = pd.read_csv(data_dir / "geometry.csv").set_index("uid")
@@ -68,9 +68,10 @@ def train_one(
     lr: float,
     device: str,
     seed: int,
+    model_kwargs: dict | None = None,
 ) -> DaTNet:
     torch.manual_seed(seed)
-    model = DaTNet().to(device)
+    model = DaTNet(**(model_kwargs or {})).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     steps = max(1, len(train_idx) // batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(
@@ -119,7 +120,20 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--seeds", type=int, default=1, help="Models averaged per fold.")
     ap.add_argument("--folds", type=int, default=5)
+    # Input and architecture are selectable so that variants -- the fine
+    # striatal cache, a wider net -- can be trained and blended without
+    # overwriting each other's weights or out-of-fold predictions. Every run
+    # keeps the same fold partition, so all their OOF files stay blendable.
+    ap.add_argument("--cache", default="cache_train_reg.npy")
+    ap.add_argument("--tag", default="cnn", help="Prefix for weights and OOF output.")
+    ap.add_argument("--widths", default="16,32,64,128")
+    ap.add_argument("--dropout", type=float, default=0.4)
     args = ap.parse_args()
+
+    model_kwargs = {
+        "widths": tuple(int(w) for w in args.widths.split(",")),
+        "dropout": args.dropout,
+    }
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"device: {device}  torch {torch.__version__}")
@@ -127,8 +141,9 @@ def main() -> None:
         print("WARNING: no GPU visible, this will be extremely slow.")
 
     data_dir = Path(args.data_dir)
-    X, y, uids, centers = load_data(data_dir)
+    X, y, uids, centers = load_data(data_dir, args.cache)
     print(f"{len(y)} scans, {y.mean():.1%} positive, {centers.nunique()} centers")
+    print(f"cache={args.cache} shape={X.shape[1:]}  widths={model_kwargs['widths']}  tag={args.tag}")
 
     oof = np.zeros(len(y), dtype=np.float64)
     folds = list(grouped_folds(pd.Series(y), centers, n_splits=args.folds))
@@ -139,10 +154,11 @@ def main() -> None:
         logits = []
         for seed in range(args.seeds):
             model = train_one(
-                X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed
+                X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed,
+                model_kwargs,
             )
             logits.append(predict_logits(model, X[val_idx], device))
-            save_weights(model, data_dir / f"cnn_fold{k}_seed{seed}.pt")
+            save_weights(model, data_dir / f"{args.tag}_fold{k}_seed{seed}.pt")
         fold_logit = np.mean(logits, axis=0)
         oof[val_idx] = fold_logit
         p = 1.0 / (1.0 + np.exp(-fold_logit))
@@ -160,16 +176,17 @@ def main() -> None:
     print("\nCNN out-of-fold: " + "  ".join(f"{k}={v:.4f}" for k, v in scores.items()))
 
     pd.DataFrame({"uid": uids.values, "logit": oof, "prob": prob}).to_csv(
-        data_dir / "cnn_oof.csv", index=False
+        data_dir / f"{args.tag}_oof.csv", index=False
     )
-    print(f"Wrote {data_dir / 'cnn_oof.csv'}  ({(time.time() - start) / 60:.1f} min)")
+    print(f"Wrote {data_dir / (args.tag + '_oof.csv')}  ({(time.time() - start) / 60:.1f} min)")
 
     print("\nRefitting on all data for the submission...")
     for seed in range(args.seeds):
         model = train_one(
-            X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed
+            X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed,
+            model_kwargs,
         )
-        save_weights(model, data_dir / f"cnn_full_seed{seed}.pt")
+        save_weights(model, data_dir / f"{args.tag}_full_seed{seed}.pt")
     print("Done.")
 
 
