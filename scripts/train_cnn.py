@@ -69,6 +69,7 @@ def train_one(
     device: str,
     seed: int,
     model_kwargs: dict | None = None,
+    strong_aug: bool = False,
 ) -> DaTNet:
     torch.manual_seed(seed)
     model = DaTNet(**(model_kwargs or {})).to(device)
@@ -92,7 +93,7 @@ def train_one(
             if len(idx) == 0:
                 continue
             xb = torch.from_numpy(X[idx].astype(np.float32)).unsqueeze(1).to(device)
-            xb = augment(xb, generator=gen)
+            xb = augment(xb, generator=gen, strong=strong_aug)
             logits = model(xb)
             # Index the label tensor with a torch tensor, not the numpy array:
             # indexing a CUDA tensor with a numpy array forces a host round
@@ -128,6 +129,7 @@ def main() -> None:
     ap.add_argument("--tag", default="cnn", help="Prefix for weights and OOF output.")
     ap.add_argument("--widths", default="16,32,64,128")
     ap.add_argument("--dropout", type=float, default=0.4)
+    ap.add_argument("--aug", choices=("basic", "strong"), default="basic")
     args = ap.parse_args()
 
     model_kwargs = {
@@ -143,7 +145,7 @@ def main() -> None:
     data_dir = Path(args.data_dir)
     X, y, uids, centers = load_data(data_dir, args.cache)
     print(f"{len(y)} scans, {y.mean():.1%} positive, {centers.nunique()} centers")
-    print(f"cache={args.cache} shape={X.shape[1:]}  widths={model_kwargs['widths']}  tag={args.tag}")
+    print(f"cache={args.cache} shape={X.shape[1:]}  widths={model_kwargs['widths']}  aug={args.aug}  tag={args.tag}")
 
     oof = np.zeros(len(y), dtype=np.float64)
     folds = list(grouped_folds(pd.Series(y), centers, n_splits=args.folds))
@@ -155,7 +157,7 @@ def main() -> None:
         for seed in range(args.seeds):
             model = train_one(
                 X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed,
-                model_kwargs,
+                model_kwargs, args.aug == "strong",
             )
             logits.append(predict_logits(model, X[val_idx], device))
             save_weights(model, data_dir / f"{args.tag}_fold{k}_seed{seed}.pt")
@@ -184,7 +186,7 @@ def main() -> None:
     for seed in range(args.seeds):
         model = train_one(
             X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed,
-            model_kwargs,
+            model_kwargs, args.aug == "strong",
         )
         save_weights(model, data_dir / f"{args.tag}_full_seed{seed}.pt")
     print("Done.")

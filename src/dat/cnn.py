@@ -88,12 +88,98 @@ class DaTNet(nn.Module):
         return self.head(self.dropout(h)).squeeze(-1)
 
 
-def augment(batch: torch.Tensor, generator: torch.Generator | None = None) -> torch.Tensor:
+def _warp(
+    batch: torch.Tensor,
+    generator: torch.Generator | None,
+    rotate_deg: float,
+    scale_pct: float,
+    shear: float,
+    shift_norm: float,
+    elastic: float,
+    control: int = 4,
+) -> torch.Tensor:
+    """Random affine plus elastic warp, resampled once on the GPU.
+
+    This is the transform family torchio provides as RandomAffine and
+    RandomElasticDeformation, implemented with affine_grid/grid_sample instead
+    of calling torchio. The reason is throughput, not preference: torchio's
+    versions are SimpleITK-backed and run on CPU at order 100ms per volume,
+    which at batch 16 costs ~1.6s per step against ~0.12s for the whole step
+    today. Training here is already data-loading-bound (the GPU sat at 58%
+    through both runs), so CPU-side augmentation would make it several times
+    slower to no benefit. torchio remains the right tool when the transforms
+    are the expensive part rather than the transfer.
+
+    Affine and elastic are composed into a single sampling grid so the volume
+    is interpolated once. Warping twice would blur the striatal edge twice,
+    and edge sharpness is close to what the model is reading.
+    """
+    n = batch.shape[0]
+    device = batch.device
+
+    def sym(*shape):
+        # Uniform on [-1, 1].
+        return 2.0 * torch.rand(*shape, device=device, generator=generator) - 1.0
+
+    ang = sym(n, 3) * (rotate_deg * np.pi / 180.0)
+    cos, sin = torch.cos(ang), torch.sin(ang)
+    zero = torch.zeros(n, device=device)
+    one = torch.ones(n, device=device)
+
+    def stack3(rows):
+        return torch.stack([torch.stack(r, dim=-1) for r in rows], dim=-2)
+
+    rx = stack3([[one, zero, zero], [zero, cos[:, 0], -sin[:, 0]], [zero, sin[:, 0], cos[:, 0]]])
+    ry = stack3([[cos[:, 1], zero, sin[:, 1]], [zero, one, zero], [-sin[:, 1], zero, cos[:, 1]]])
+    rz = stack3([[cos[:, 2], -sin[:, 2], zero], [sin[:, 2], cos[:, 2], zero], [zero, zero, one]])
+    mat = rz @ ry @ rx
+
+    mat = mat * (1.0 + sym(n, 1, 1) * scale_pct)
+    if shear > 0:
+        off = sym(n, 3, 3) * shear
+        off = off * (1.0 - torch.eye(3, device=device))  # shear only, scale already applied
+        mat = mat + off
+
+    theta = torch.cat([mat, (sym(n, 3) * shift_norm).unsqueeze(-1)], dim=-1)
+    grid = torch.nn.functional.affine_grid(theta, batch.shape, align_corners=False)
+
+    if elastic > 0:
+        # A coarse random displacement field, smoothly upsampled -- the same
+        # construction as a B-spline deformation with `control` knots per axis.
+        # Deliberately small (about a voxel): the comma-to-period collapse this
+        # model reads is itself a shape change, so a large deformation could
+        # turn a healthy striatum into a pathologic-looking one and silently
+        # corrupt the label.
+        coarse = torch.randn(
+            n, 3, control, control, control, device=device, generator=generator
+        )
+        field = torch.nn.functional.interpolate(
+            coarse, size=batch.shape[2:], mode="trilinear", align_corners=False
+        )
+        grid = grid + elastic * field.permute(0, 2, 3, 4, 1)
+
+    return torch.nn.functional.grid_sample(
+        batch, grid, mode="bilinear", padding_mode="zeros", align_corners=False
+    )
+
+
+def augment(
+    batch: torch.Tensor, generator: torch.Generator | None = None, strong: bool = False
+) -> torch.Tensor:
     """Label-preserving augmentation, applied per sample on the GPU.
 
     Done on-device on whole batches rather than in a DataLoader worker: the
-    volumes are already resident as a memmapped float32 array, so the transfer
+    volumes are already resident as a memmapped array, so the transfer
     dominates and CPU-side augmentation would leave the GPU idle.
+
+    `strong` swaps the integer-voxel shift for a full affine (rotation, scale,
+    shear, subvoxel translation) plus a small elastic warp. The motivation is
+    measured: at 100 epochs this network drives training loss to 0.05 while its
+    out-of-fold log loss degrades badly, so it is memorizing, and with only 1362
+    volumes and no usable external data the remaining lever is to make each
+    volume look like more of them. Every transform stays inside the range of
+    plausible head positioning and scanner variation, so none of them should
+    change a diagnosis.
     """
     n = batch.shape[0]
     device = batch.device
@@ -106,13 +192,24 @@ def augment(batch: torch.Tensor, generator: torch.Generator | None = None) -> to
     if flip.any():
         batch[flip] = torch.flip(batch[flip], dims=[2])
 
-    # Small rigid shift, up to +/-3 voxels (6mm), covering residual
-    # registration error.
-    shifts = torch.randint(-3, 4, (n, 3), device=device, generator=generator)
-    for i in range(n):
-        sx, sy, sz = (int(v) for v in shifts[i])
-        if sx or sy or sz:
-            batch[i] = torch.roll(batch[i], shifts=(sx, sy, sz), dims=(1, 2, 3))
+    if strong:
+        batch = _warp(
+            batch,
+            generator,
+            rotate_deg=8.0,
+            scale_pct=0.08,
+            shear=0.04,
+            shift_norm=0.06,
+            elastic=0.025,
+        )
+    else:
+        # Small rigid shift, up to +/-3 voxels, covering residual registration
+        # error.
+        shifts = torch.randint(-3, 4, (n, 3), device=device, generator=generator)
+        for i in range(n):
+            sx, sy, sz = (int(v) for v in shifts[i])
+            if sx or sy or sz:
+                batch[i] = torch.roll(batch[i], shifts=(sx, sy, sz), dims=(1, 2, 3))
 
     # Global intensity scale. Absolute counts vary with dose and scanner and
     # carry no diagnostic meaning, so the model should ignore this factor.
