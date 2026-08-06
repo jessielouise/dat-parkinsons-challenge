@@ -163,8 +163,72 @@ def _warp(
     )
 
 
+def _blur_noise(
+    batch: torch.Tensor,
+    generator: torch.Generator | None,
+    sigma_max: float = 3.0,
+    noise_max: float = 0.10,
+) -> torch.Tensor:
+    """Randomly degrade effective resolution and count statistics.
+
+    This is the axis along which the centers actually differ, and the one the
+    geometric augmentation missed. In-plane spacing across the training set
+    runs 1.47mm to 4.42mm, and 528 of 1362 scans sit at a single value (2.46mm).
+    A model fitted mostly to one effective resolution and then evaluated on
+    scanners it has never seen degrades in exactly the way observed: AUROC fell
+    0.9516 -> 0.9261 on the leaderboard while the hand-built features held up.
+
+    The range is deliberately wider than anything physically plausible for a
+    single scanner. Buddenkotte & Buchert found that "strongly unrealistic"
+    blur-and-noise augmentation transferred better than realistic augmentation
+    across two independent datasets (0.989/0.975 against 0.960/0.953 with
+    none). The reasoning is that the network cannot rely on a resolution cue if
+    resolution is scrambled beyond recognition, so it has to read the striatal
+    geometry that survives.
+
+    Blur is separable and per-sample: each volume gets its own sigma, applied
+    as three depthwise convolutions with groups=N so one batch still costs one
+    kernel launch per axis.
+    """
+    n = batch.shape[0]
+    device = batch.device
+
+    sigma = torch.rand(n, device=device, generator=generator) * sigma_max
+    radius = max(1, int(np.ceil(3.0 * sigma_max)))
+    ksize = 2 * radius + 1
+
+    # A per-sample 1D Gaussian. Clamping sigma away from zero keeps the
+    # exponential finite; at the floor the kernel is a delta, i.e. no blur.
+    grid = torch.arange(-radius, radius + 1, device=device, dtype=torch.float32)
+    s = sigma.clamp_min(1e-3).unsqueeze(1)
+    kern = torch.exp(-(grid.unsqueeze(0) ** 2) / (2.0 * s**2))
+    kern = kern / kern.sum(dim=1, keepdim=True)
+
+    # Fold the batch into channels so groups=N gives every sample its own
+    # kernel, then unfold. Separable: one pass per axis instead of a k^3 kernel.
+    x = batch.reshape(1, n, *batch.shape[2:])
+    for axis in range(3):
+        shape = [1, 1, 1]
+        shape[axis] = ksize
+        pad = [0, 0, 0]
+        pad[axis] = radius
+        x = torch.nn.functional.conv3d(
+            x, kern.view(n, 1, *shape), groups=n, padding=tuple(pad)
+        )
+    batch = x.reshape(n, 1, *batch.shape[2:])
+
+    # Blurring removes variance, so noise is added afterwards rather than
+    # before -- smoothing first and then adding noise is what a lower-count
+    # acquisition on a coarser scanner actually looks like.
+    amp = torch.rand(n, 1, 1, 1, 1, device=device, generator=generator) * noise_max
+    return batch + amp * torch.randn(batch.shape, device=device, generator=generator)
+
+
 def augment(
-    batch: torch.Tensor, generator: torch.Generator | None = None, strong: bool = False
+    batch: torch.Tensor,
+    generator: torch.Generator | None = None,
+    strong: bool = False,
+    blur: bool = False,
 ) -> torch.Tensor:
     """Label-preserving augmentation, applied per sample on the GPU.
 
@@ -191,6 +255,9 @@ def augment(
     flip = rand(n) < 0.5
     if flip.any():
         batch[flip] = torch.flip(batch[flip], dims=[2])
+
+    if blur:
+        batch = _blur_noise(batch, generator)
 
     if strong:
         batch = _warp(
