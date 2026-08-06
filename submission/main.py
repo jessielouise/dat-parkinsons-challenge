@@ -113,22 +113,38 @@ def load_model():
 
 
 def load_ensemble():
-    """Load the CNN and the blend configuration, or None if not bundled.
+    """Load every bundled CNN stream and the blend configuration.
 
-    Returns None rather than raising when the CNN assets are absent, so the
-    classical model alone remains a valid submission. That matters: if torch is
-    unavailable or the weights fail to load in the container, falling back to a
-    0.38 pipeline is far better than failing the run outright.
+    ensemble.json lists streams so that models reading different views of the
+    same scan can be blended. Each entry names its weights, its weight in the
+    blend, and the `grid` its inputs were built on:
+
+        coarse -> the 2mm/96^3 registered volume, as the classical features use
+        fine   -> the 1.5mm/64^3 grid centred on the striatum
+
+    The grid matters because it selects the preprocessing at inference. A model
+    trained on the fine grid and fed a coarse volume would be reading a
+    different anatomy at a different scale and would fail quietly, producing
+    confident nonsense rather than an error.
+
+    Returns None rather than raising when assets are absent or torch will not
+    load, so the classical model alone remains a valid submission. Degrading to
+    a 0.32 pipeline beats losing the run outright.
     """
-    weights = ASSETS_DIR / "cnn.pt"
     config = ASSETS_DIR / "ensemble.json"
-    if not weights.exists() or not config.exists():
-        log.info("No CNN assets bundled, using the classical model alone.")
+    if not config.exists():
+        log.info("No ensemble config bundled, using the classical model alone.")
         return None
 
     import json
 
     cfg = json.loads(config.read_text(encoding="utf-8"))
+
+    # Older bundles carried a single cnn.pt with a scalar cnn_weight; accept
+    # both so a rebuilt zip and an archived one behave the same.
+    streams = cfg.get("streams")
+    if streams is None:
+        streams = [{"file": "cnn.pt", "weight": cfg.get("cnn_weight", 0.0), "grid": "coarse"}]
 
     try:
         import torch
@@ -136,21 +152,40 @@ def load_ensemble():
         from dat.cnn import load_weights
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        model = load_weights(weights, device=device)
+        loaded = []
+        for spec in streams:
+            path = ASSETS_DIR / spec["file"]
+            if not path.exists():
+                log.warning("Missing CNN weights %s, skipping that stream.", spec["file"])
+                continue
+            loaded.append(
+                {
+                    "model": load_weights(path, device=device),
+                    "weight": float(spec["weight"]),
+                    "grid": spec.get("grid", "coarse"),
+                }
+            )
     except Exception:
         # Deliberately not re-raising: a torch/CUDA problem in the container
         # should degrade to the classical model, not lose the whole submission.
         log.exception("Could not load the CNN; falling back to the classical model.")
         return None
 
+    if not loaded:
+        log.warning("No CNN streams loaded, using the classical model alone.")
+        return None
+
+    total = sum(s["weight"] for s in loaded)
     log.info(
-        "Loaded CNN on %s, blend weight %.2f, clip %.3f, grouped CV log_loss=%.4f",
+        "Loaded %d CNN stream(s) on %s, total CNN weight %.2f, clip %.3f, "
+        "grouped CV log_loss=%.4f",
+        len(loaded),
         device,
-        cfg["cnn_weight"],
+        total,
         cfg["clip"],
         cfg.get("cv", {}).get("log_loss", float("nan")),
     )
-    return {"model": model, "device": device, **cfg}
+    return {"streams": loaded, "device": device, "clip": cfg["clip"], "cnn_weight": total}
 
 
 def predict_one(model, nifti_path: Path, ensemble=None) -> float:
@@ -197,38 +232,45 @@ def predict_one(model, nifti_path: Path, ensemble=None) -> float:
         # Classical model alone: apply its own calibrator and clip.
         return float(model.calibrate(np.array([classical]))[0])
 
-    # Blend raw probabilities, then bound once. The blend weight (0.7 on the
-    # CNN) came from a broad, flat optimum in scripts/blend_cnn.py -- 0.6, 0.7
-    # and 0.8 all land within 0.003 -- so it is not perched on a noise spike.
-    cnn_prob = _cnn_probability(ensemble, volume)
-    w = float(ensemble["cnn_weight"])
-    blended = (1.0 - w) * classical + w * cnn_prob
+    # Blend raw probabilities, then bound once. Every blend weight comes from a
+    # broad, flat optimum in scripts/blend_cnn.py rather than a spike, so the
+    # result does not hinge on the grid landing exactly where it did.
+    grids = {"coarse": volume}
+    if any(s["grid"] == "fine" for s in ensemble["streams"]):
+        # Only pay for the second preprocessing pass if a stream needs it.
+        from dat.highres import highres_volume
 
-    # The clip is 0.01 although cross-validation prefers 0. That costs 0.0003
-    # on CV and bounds the worst single-scan loss at 4.6 instead of 13.8. The
-    # first leaderboard submission came back 0.025 worse than its cross-
-    # validated log loss at matching AUROC, i.e. overconfident on unseen data,
-    # so cheap insurance against a confident error is worth more than the
-    # in-sample optimum suggests.
+        grids["fine"] = highres_volume(nifti_path, template)
+
+    blended = (1.0 - float(ensemble["cnn_weight"])) * classical
+    for stream in ensemble["streams"]:
+        blended += stream["weight"] * _cnn_probability(
+            stream, grids[stream["grid"]], ensemble["device"]
+        )
+
+    # The clip is deliberately non-zero although cross-validation prefers 0.
+    # It costs ~0.0003 on CV and bounds the worst single-scan loss at 4.6
+    # instead of 13.8. The first leaderboard submission came back 0.025 worse
+    # than its cross-validated log loss at matching AUROC -- overconfident on
+    # unseen data -- so cheap insurance against a confident error is worth more
+    # than the in-sample optimum implies.
     bound = float(ensemble["clip"])
     return float(np.clip(blended, bound, 1.0 - bound))
 
 
-def _cnn_probability(ensemble, volume: np.ndarray) -> float:
-    """Score one registered volume with the CNN, averaging the mirror view.
+def _cnn_probability(stream, volume: np.ndarray, device: str) -> float:
+    """Score one volume with one CNN stream, averaging the mirror view.
 
     Mirror-averaged in logit space, matching how the out-of-fold predictions
-    that chose the blend weight were produced. Scoring differently here than in
-    training would silently invalidate that weight.
+    that chose the blend weights were produced. Scoring differently here than
+    in training would silently invalidate those weights.
     """
     import torch
 
-    model = ensemble["model"]
-    device = ensemble["device"]
     with torch.no_grad():
         t = torch.from_numpy(np.ascontiguousarray(volume, dtype=np.float32))
         t = t.unsqueeze(0).unsqueeze(0).to(device)
-        logit = 0.5 * (model(t) + model(torch.flip(t, dims=[2])))
+        logit = 0.5 * (stream["model"](t) + stream["model"](torch.flip(t, dims=[2])))
         return float(torch.sigmoid(logit).item())
 
 

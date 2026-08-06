@@ -158,8 +158,103 @@ def shape_features(volume: np.ndarray, rois: dict[str, np.ndarray]) -> dict[str,
     return out
 
 
+def morphology_features(volume: np.ndarray, rois: dict[str, np.ndarray]) -> dict[str, float]:
+    """Geometry of the high-uptake blob: is it a comma or a period?
+
+    The existing features measure how much tracer is present and where the peak
+    sits. None of them measure the shape change that is the actual reported
+    diagnostic sign -- a healthy striatum is an elongated comma, a degenerating
+    one contracts toward a round period, losing the posterior putaminal tail
+    first. hot_fraction and dispersion gesture at this; these measure it.
+
+    Every quantity here is deliberately bounded and scale-free, because the one
+    feature that ever had to be removed from this pipeline (the raw
+    putamen:caudate ratio) failed for exactly the opposite reasons: it was
+    unbounded, and its denominator approached zero on the degenerated scans
+    where it mattered most. So:
+
+      - the blob is defined by a threshold relative to that side's own peak,
+        which makes it invariant to overall scan brightness;
+      - elongation and flatness are ratios of principal axis lengths, bounded
+        (0, 1] by construction;
+      - sphericity uses the isoperimetric ratio, also bounded (0, 1], with the
+        voxel size cancelling out of numerator and denominator.
+
+    A degenerating striatum should show elongation rising toward 1 (comma
+    collapsing to a round blob), sphericity rising, and blob volume falling.
+    """
+    out: dict[str, float] = {}
+
+    for side in ("left", "right"):
+        mask = rois[f"caudate_{side}"] | rois[f"putamen_{side}"]
+        vals = volume[mask]
+        if vals.size == 0 or vals.max() <= 0:
+            continue
+
+        # Threshold at half the side's own peak. Relative, so a dim scan and a
+        # bright scan of the same anatomy give the same blob.
+        region = np.where(mask, volume, 0.0)
+        blob = region >= 0.5 * float(vals.max())
+        n = int(blob.sum())
+        # Degenerate blobs have no meaningful geometry; leaving the keys absent
+        # lets the caller's fill handle it rather than inventing a shape.
+        if n < 8:
+            continue
+
+        out[f"blob_volume_{side}"] = float(n) / float(mask.sum())
+
+        # Isoperimetric sphericity. Surface area is the count of blob faces
+        # exposed to non-blob, which for a voxel grid is the number of
+        # disagreeing adjacent pairs along each axis. Voxel size cancels:
+        # V = n*s^3 and A = f*s^2 leave pi^(1/3) (6n)^(2/3) / f.
+        faces = 0
+        for axis in range(3):
+            faces += int(np.count_nonzero(np.diff(blob.astype(np.int8), axis=axis)))
+            # Blob voxels on the volume boundary are exposed too.
+            sl_lo = [slice(None)] * 3
+            sl_hi = [slice(None)] * 3
+            sl_lo[axis] = slice(0, 1)
+            sl_hi[axis] = slice(-1, None)
+            faces += int(blob[tuple(sl_lo)].sum() + blob[tuple(sl_hi)].sum())
+        if faces > 0:
+            out[f"sphericity_{side}"] = float(
+                np.pi ** (1.0 / 3.0) * (6.0 * n) ** (2.0 / 3.0) / faces
+            )
+
+        # Principal axes of the intensity-weighted blob. Eigenvalues of the
+        # coordinate covariance are the squared semi-axis lengths, so their
+        # square-root ratios are axis-length ratios.
+        coords = np.argwhere(blob).astype(np.float64)
+        weights = region[blob].astype(np.float64)
+        total = weights.sum()
+        if total <= 0:
+            continue
+        centre = (coords * weights[:, None]).sum(axis=0) / total
+        centred = coords - centre
+        cov = (centred * weights[:, None]).T @ centred / total
+        ev = np.sort(np.linalg.eigvalsh(cov))[::-1]
+        if ev[0] > 1e-9:
+            # 1.0 means round, small means cigar-shaped. The comma-to-period
+            # collapse should push this upward.
+            out[f"elongation_{side}"] = float(np.sqrt(max(ev[1], 0.0) / ev[0]))
+            out[f"flatness_{side}"] = float(np.sqrt(max(ev[2], 0.0) / ev[0]))
+
+    for key in ("elongation", "sphericity", "blob_volume"):
+        left, right = out.get(f"{key}_left"), out.get(f"{key}_right")
+        if left is not None and right is not None:
+            # Asymmetry matters on its own: early Parkinsonism is typically
+            # one-sided, so a large left/right difference is itself a sign.
+            out[f"{key}_asymmetry"] = abs(left - right) / max((abs(left) + abs(right)) / 2, 1e-6)
+    return out
+
+
 def extract(volume: np.ndarray, rois: dict[str, np.ndarray] | None = None) -> dict[str, float]:
     """Full feature dict for one resampled volume."""
     rois = rois if rois is not None else load_rois()
     sbr = specific_binding_ratios(volume, rois)
-    return {**sbr, **derived(sbr), **shape_features(volume, rois)}
+    return {
+        **sbr,
+        **derived(sbr),
+        **shape_features(volume, rois),
+        **morphology_features(volume, rois),
+    }
