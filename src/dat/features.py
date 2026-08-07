@@ -158,6 +158,70 @@ def shape_features(volume: np.ndarray, rois: dict[str, np.ndarray]) -> dict[str,
     return out
 
 
+# Voxel counts for the hottest-voxel averages, sized to healthy anatomy on the
+# 2mm grid: a caudate is roughly 4000mm^3 and a putamen roughly 5000mm^3, which
+# at 8mm^3 per voxel is about 500 and 625 voxels.
+HOTTEST_COUNTS = {"caudate": 500, "putamen": 625}
+
+
+def hottest_sbr(
+    volume: np.ndarray,
+    rois: dict[str, np.ndarray],
+    counts: dict[str, int] | None = None,
+) -> dict[str, float]:
+    """Average the N hottest voxels inside each (oversized) mask.
+
+    The point is to decouple feature quality from registration quality, which
+    is the weakness every alignment fix so far has failed to remove: the
+    single-template registration left a label-dependent shift, and building a
+    severity-graded template bank on top of it doubled that bias instead of
+    curing it.
+
+    A plain mask average is only as good as the mask's placement -- shift the
+    volume by a voxel or two and the average silently starts including skull or
+    excluding putamen. Averaging a *fixed count* of the brightest voxels within
+    a deliberately oversized mask does not care: the striatum stays inside the
+    mask under any plausible misalignment, the same number of voxels is always
+    averaged, and only *which* voxels change. The masks here are already much
+    larger than the anatomy (caudate ~3500 voxels against ~500 of real caudate),
+    so they are oversized in the required sense without further dilation.
+
+    This is the construction used by the Hamburg group's validated pipeline,
+    and unlike template matching it does not need a clean reference space -- it
+    works by not needing one.
+    """
+    counts = counts or HOTTEST_COUNTS
+    reference = float(volume[rois["reference"]].mean())
+    scale = reference if reference > 0 else 1.0
+
+    out: dict[str, float] = {}
+    for region, n in counts.items():
+        for side in ("left", "right"):
+            vals = volume[rois[f"{region}_{side}"]]
+            if vals.size == 0:
+                continue
+            k = min(n, vals.size)
+            # partition is O(n) and enough: the mean of the top k does not
+            # depend on their order among themselves.
+            top = np.partition(vals, -k)[-k:]
+            out[f"hot_{region}_{side}"] = float(top.mean()) / scale
+
+    for region in counts:
+        left, right = out.get(f"hot_{region}_left"), out.get(f"hot_{region}_right")
+        if left is not None and right is not None:
+            out[f"hot_{region}_asymmetry"] = abs(left - right) / max((abs(left) + abs(right)) / 2, 1e-6)
+            out[f"hot_{region}_min"] = min(left, right)
+
+    # Same bounded contrast as the SBR version, for the same reason: a raw
+    # putamen:caudate ratio has a denominator that approaches zero exactly on
+    # the degenerated scans where the feature matters most.
+    for side in ("left", "right"):
+        p, c = out.get(f"hot_putamen_{side}"), out.get(f"hot_caudate_{side}")
+        if p is not None and c is not None:
+            out[f"hot_pc_{side}"] = (p - c) / max(abs(p) + abs(c), 1e-6)
+    return out
+
+
 def morphology_features(volume: np.ndarray, rois: dict[str, np.ndarray]) -> dict[str, float]:
     """Geometry of the high-uptake blob: is it a comma or a period?
 
@@ -257,4 +321,5 @@ def extract(volume: np.ndarray, rois: dict[str, np.ndarray] | None = None) -> di
         **derived(sbr),
         **shape_features(volume, rois),
         **morphology_features(volume, rois),
+        **hottest_sbr(volume, rois),
     }
