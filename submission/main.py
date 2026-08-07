@@ -149,7 +149,13 @@ def load_ensemble():
     try:
         import torch
 
-        from dat.cnn import load_weights
+        from dat.cnn import DaTNet
+        from dat.slab import SlabNet
+
+        # The architecture is named in the config rather than inferred from the
+        # weights, so a mismatch fails loudly at load time instead of silently
+        # producing a model that reads the wrong thing.
+        architectures = {"datnet": DaTNet, "slabnet": SlabNet}
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         loaded = []
@@ -158,9 +164,12 @@ def load_ensemble():
             if not path.exists():
                 log.warning("Missing CNN weights %s, skipping that stream.", spec["file"])
                 continue
+            model = architectures[spec.get("arch", "datnet")]()
+            model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+            model.to(device).eval()
             loaded.append(
                 {
-                    "model": load_weights(path, device=device),
+                    "model": model,
                     "weight": float(spec["weight"]),
                     "grid": spec.get("grid", "coarse"),
                 }
@@ -241,6 +250,11 @@ def predict_one(model, nifti_path: Path, ensemble=None) -> float:
         from dat.highres import highres_volume
 
         grids["fine"] = highres_volume(nifti_path, template)
+    if any(s["grid"] == "slab" for s in ensemble["streams"]):
+        # Free: a projection of the coarse volume already computed above.
+        from dat.slab import make_slab
+
+        grids["slab"] = make_slab(volume, rois)
 
     blended = (1.0 - float(ensemble["cnn_weight"])) * classical
     for stream in ensemble["streams"]:
