@@ -28,7 +28,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dat.features import load_rois  # noqa: E402
-from dat.slab import SLAB_SIZE, SlabNet, augment2d, make_slab  # noqa: E402
+from dat.slab import PLANES, SLAB_SIZE, SLAB_SLICES, SlabNet, augment2d, make_slab  # noqa: E402
 from dat.validation import grouped_folds, infer_center, report  # noqa: E402
 
 
@@ -84,6 +84,10 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--seeds", type=int, default=1)
     ap.add_argument("--tag", default="slab")
+    ap.add_argument("--axis", type=int, default=2, choices=(0, 1, 2),
+                    help="Projection axis: 2 transversal, 1 coronal, 0 sagittal.")
+    ap.add_argument("--slices", type=int, default=SLAB_SLICES)
+    ap.add_argument("--size", type=int, default=SLAB_SIZE)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -102,8 +106,13 @@ def main() -> None:
     geometry = pd.read_csv(data_dir / "geometry.csv").set_index("uid").reindex(uids).reset_index()
     centers = infer_center(geometry)
 
-    print(f"Building {SLAB_SIZE}x{SLAB_SIZE} slabs...", flush=True)
-    X = np.stack([make_slab(np.asarray(cache[i], dtype=np.float32), rois) for i in range(cache.shape[0])])
+    print(f"Building {args.size}x{args.size} {PLANES[args.axis]} slabs "
+          f"({args.slices} slices)...", flush=True)
+    X = np.stack([
+        make_slab(np.asarray(cache[i], dtype=np.float32), rois,
+                  axis=args.axis, slices=args.slices, size=args.size)
+        for i in range(cache.shape[0])
+    ])
     print(f"  {X.nbytes / 1e6:.1f} MB, mean {X.mean():.3f}")
 
     folds = list(grouped_folds(pd.Series(y), centers))
