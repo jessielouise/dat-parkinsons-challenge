@@ -27,12 +27,50 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dat.cnn import NATIVE_SPACINGS  # noqa: E402
 from dat.features import load_rois  # noqa: E402
 from dat.slab import PLANES, SLAB_SIZE, SLAB_SLICES, SlabNet, augment2d, make_slab  # noqa: E402
 from dat.validation import grouped_folds, infer_center, report  # noqa: E402
 
 
-def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed):
+def build_levels(cache, rois, args, device):
+    """Slabs at each simulated native spacing.
+
+    The resampling has to happen in 3D, before the projection, so this cannot
+    be an on-the-fly 2D augmentation the way blur is for the 3D nets: a coarse
+    acquisition loses information across slices, and projecting first would
+    hide that. Each level is ~28MB, so holding all of them costs less than a
+    fifth of a gigabyte.
+
+    Level 0 is always the native volume, and is the only one used for
+    validation and for the final predictions.
+    """
+    spacings = (2.0,) + tuple(s for s in NATIVE_SPACINGS if s > 2.0) if args.multires else (2.0,)
+    levels = []
+    for sp in spacings:
+        rows = []
+        for start in range(0, cache.shape[0], 64):
+            block = np.asarray(cache[start : start + 64], dtype=np.float32)
+            if sp > 2.0:
+                t = torch.from_numpy(block).unsqueeze(1).to(device)
+                factor = 2.0 / sp
+                coarse = torch.nn.functional.interpolate(
+                    t, scale_factor=factor, mode="trilinear", align_corners=False
+                )
+                t = torch.nn.functional.interpolate(
+                    coarse, size=t.shape[2:], mode="trilinear", align_corners=False
+                )
+                block = t.squeeze(1).cpu().numpy()
+            for vol in block:
+                rows.append(
+                    make_slab(vol, rois, axis=args.axis, slices=args.slices, size=args.size)
+                )
+        levels.append(np.stack(rows))
+        print(f"  level spacing {sp}mm built", flush=True)
+    return levels, spacings
+
+
+def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None):
     torch.manual_seed(seed)
     model = SlabNet().to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
@@ -51,7 +89,14 @@ def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed):
             idx = np.sort(order[s * batch_size : (s + 1) * batch_size])
             if len(idx) == 0:
                 continue
-            xb = torch.from_numpy(X[idx]).unsqueeze(1).to(device)
+            if levels is not None and len(levels) > 1:
+                # A different simulated scanner per sample, so a batch spans
+                # the acquisition range rather than one point in it.
+                pick = rng.integers(len(levels), size=len(idx))
+                batch_np = np.stack([levels[p][i] for p, i in zip(pick, idx)])
+            else:
+                batch_np = X[idx]
+            xb = torch.from_numpy(batch_np).unsqueeze(1).to(device)
             xb = augment2d(xb, generator=gen)
             loss = loss_fn(model(xb), yt[torch.from_numpy(idx).to(device)])
             opt.zero_grad(set_to_none=True)
@@ -88,6 +133,8 @@ def main() -> None:
                     help="Projection axis: 2 transversal, 1 coronal, 0 sagittal.")
     ap.add_argument("--slices", type=int, default=SLAB_SLICES)
     ap.add_argument("--size", type=int, default=SLAB_SIZE)
+    ap.add_argument("--multires", action="store_true",
+                    help="Train on slabs resampled through several native spacings.")
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -107,13 +154,10 @@ def main() -> None:
     centers = infer_center(geometry)
 
     print(f"Building {args.size}x{args.size} {PLANES[args.axis]} slabs "
-          f"({args.slices} slices)...", flush=True)
-    X = np.stack([
-        make_slab(np.asarray(cache[i], dtype=np.float32), rois,
-                  axis=args.axis, slices=args.slices, size=args.size)
-        for i in range(cache.shape[0])
-    ])
-    print(f"  {X.nbytes / 1e6:.1f} MB, mean {X.mean():.3f}")
+          f"({args.slices} slices, multires={args.multires})...", flush=True)
+    levels, spacings = build_levels(cache, rois, args, device)
+    X = levels[0]
+    print(f"  {len(levels)} level(s) {spacings}, {sum(l.nbytes for l in levels) / 1e6:.1f} MB total")
 
     folds = list(grouped_folds(pd.Series(y), centers))
     oof = np.zeros(len(y))
@@ -122,7 +166,7 @@ def main() -> None:
         print(f"\n=== fold {k}/{len(folds)}  train={len(train_idx)} val={len(val_idx)} ===")
         logits = []
         for seed in range(args.seeds):
-            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed)
+            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed, levels)
             logits.append(predict(model, X[val_idx], device))
             torch.save(
                 {kk: v.cpu() for kk, v in model.state_dict().items()},
@@ -148,7 +192,7 @@ def main() -> None:
 
     print("\nRefitting on all data...")
     for seed in range(args.seeds):
-        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed)
+        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed, levels)
         torch.save(
             {kk: v.cpu() for kk, v in model.state_dict().items()},
             data_dir / f"{args.tag}_full_seed{seed}.pt",

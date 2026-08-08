@@ -224,11 +224,56 @@ def _blur_noise(
     return batch + amp * torch.randn(batch.shape, device=device, generator=generator)
 
 
+NATIVE_SPACINGS = (2.0, 2.46, 3.0, 3.3, 3.9, 4.42)
+
+
+def _resample_roundtrip(
+    batch: torch.Tensor,
+    generator: torch.Generator | None,
+    base_spacing: float = 2.0,
+    spacings: tuple[float, ...] = NATIVE_SPACINGS,
+) -> torch.Tensor:
+    """Simulate the scan having been acquired at a coarser native spacing.
+
+    Blur approximates a lower-resolution scanner by smoothing. This applies the
+    actual operator instead: resample down to a coarser grid and back, which
+    reproduces partial-volume averaging, interpolation error, and the genuine
+    information loss of a coarser acquisition. Smoothing reproduces only the
+    first of those, and it does so reversibly -- a blurred volume still contains
+    the high-frequency content in attenuated form, where a decimated one has
+    thrown it away.
+
+    The spacings are the ones actually present in this dataset (1.47mm to
+    4.42mm, with 528 of 1362 scans at 2.46mm), so every scan can be turned into
+    a plausible example of every other scanner in the training set. That is the
+    axis the leaderboard says we are losing on: cross-validated AUROC 0.9612
+    against 0.9261 measured, with leave-one-center-out showing no drop at all
+    internally.
+
+    One spacing per batch rather than per sample, because interpolate applies a
+    single output size to everything it is given. Over an epoch every sample
+    still sees the full range.
+    """
+    idx = int(torch.randint(len(spacings), (1,), device=batch.device, generator=generator).item())
+    spacing = spacings[idx]
+    if spacing <= base_spacing:
+        return batch
+
+    factor = base_spacing / spacing
+    coarse = torch.nn.functional.interpolate(
+        batch, scale_factor=factor, mode="trilinear", align_corners=False
+    )
+    return torch.nn.functional.interpolate(
+        coarse, size=batch.shape[2:], mode="trilinear", align_corners=False
+    )
+
+
 def augment(
     batch: torch.Tensor,
     generator: torch.Generator | None = None,
     strong: bool = False,
     blur: bool = False,
+    resample: bool = False,
 ) -> torch.Tensor:
     """Label-preserving augmentation, applied per sample on the GPU.
 
@@ -255,6 +300,11 @@ def augment(
     flip = rand(n) < 0.5
     if flip.any():
         batch[flip] = torch.flip(batch[flip], dims=[2])
+
+    if resample:
+        # Before blur: a coarser acquisition is resampled first and only then
+        # carries whatever additional smoothing the reconstruction applies.
+        batch = _resample_roundtrip(batch, generator)
 
     if blur:
         batch = _blur_noise(batch, generator)

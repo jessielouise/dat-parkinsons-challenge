@@ -71,6 +71,7 @@ def train_one(
     model_kwargs: dict | None = None,
     strong_aug: bool = False,
     blur_aug: bool = False,
+    resample_aug: bool = False,
 ) -> DaTNet:
     torch.manual_seed(seed)
     model = DaTNet(**(model_kwargs or {})).to(device)
@@ -94,7 +95,7 @@ def train_one(
             if len(idx) == 0:
                 continue
             xb = torch.from_numpy(X[idx].astype(np.float32)).unsqueeze(1).to(device)
-            xb = augment(xb, generator=gen, strong=strong_aug, blur=blur_aug)
+            xb = augment(xb, generator=gen, strong=strong_aug, blur=blur_aug, resample=resample_aug)
             logits = model(xb)
             # Index the label tensor with a torch tensor, not the numpy array:
             # indexing a CUDA tensor with a numpy array forces a host round
@@ -130,7 +131,7 @@ def main() -> None:
     ap.add_argument("--tag", default="cnn", help="Prefix for weights and OOF output.")
     ap.add_argument("--widths", default="16,32,64,128")
     ap.add_argument("--dropout", type=float, default=0.4)
-    ap.add_argument("--aug", choices=("basic", "strong", "blur", "all"), default="basic")
+    ap.add_argument("--aug", choices=("basic", "strong", "blur", "resample", "blurres", "all"), default="basic")
     args = ap.parse_args()
 
     model_kwargs = {
@@ -158,7 +159,8 @@ def main() -> None:
         for seed in range(args.seeds):
             model = train_one(
                 X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed,
-                model_kwargs, args.aug in ("strong", "all"), args.aug in ("blur", "all"),
+                model_kwargs, args.aug in ("strong", "all"),
+                args.aug in ("blur", "blurres", "all"), args.aug in ("resample", "blurres", "all"),
             )
             logits.append(predict_logits(model, X[val_idx], device))
             save_weights(model, data_dir / f"{args.tag}_fold{k}_seed{seed}.pt")
@@ -187,7 +189,8 @@ def main() -> None:
     for seed in range(args.seeds):
         model = train_one(
             X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed,
-            model_kwargs, args.aug in ("strong", "all"), args.aug in ("blur", "all"),
+            model_kwargs, args.aug in ("strong", "all"),
+                args.aug in ("blur", "blurres", "all"), args.aug in ("resample", "blurres", "all"),
         )
         save_weights(model, data_dir / f"{args.tag}_full_seed{seed}.pt")
     print("Done.")
