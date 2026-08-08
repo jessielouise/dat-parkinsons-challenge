@@ -2,27 +2,40 @@
 
 Live working notes. What is left to try, what has been ruled out, and why.
 
-## The reframe that should drive everything
+## The strategy, and the evidence it worked
 
-| | AUROC |
-| --- | --- |
-| our grouped CV | **0.9612** |
-| leaderboard #1 team | 0.9559 |
-| **our leaderboard** | **0.9261** |
+Submission 3 (2026-08-07) landed at **#15, 0.2695 log loss / 0.9526 auc**, from
+#35 and 0.3420 / 0.9261. The important number is not the rank:
 
-Our cross-validated AUROC already exceeds the leading team's *leaderboard*
-AUROC. The model is not the bottleneck; the **0.026 transfer gap** is. If it
-were zero we would be first, and no model improvement is worth as much as
-closing it.
+| | sub 2 | sub 3 |
+| --- | --- | --- |
+| CV log loss | 0.2736 | 0.2498 |
+| leaderboard | 0.3420 | **0.2695** |
+| gap | +0.068 | **+0.020** |
+| CV auc | 0.9516 | 0.9622 |
+| leaderboard auc | 0.9261 | **0.9526** |
+| gap | -0.026 | **-0.010** |
 
-One measurement sharpens this. Leave-one-center-out on our own data shows no
-drop at all (0.9370 LOCO against 0.9357 5-fold), so held-out centers *within*
-the training set transfer fine. The test centers must therefore be more unlike
-our data than our own centers are unlike each other -- which means no internal
-split can simulate them, however carefully constructed.
+Cross-validation improved by 0.024. The leaderboard improved by 0.073, three
+times as much. The model did not simply get better -- it got better at
+*transferring*, which is what the whole robustness line was aimed at.
 
-Roughly 0.04 of the gap remains unexplained after resolution shift is
-accounted for.
+Every one of the three changes responsible was a **tie under ordinary
+cross-validation**: blur augmentation, hottest-voxel SBRs, and the
+multi-resolution slab. Shipping them rested entirely on the stress test showing
+they won under simulated shift. Applying "ties do not ship" mechanically would
+have left all three out and left us at #35.
+
+That is the strongest evidence available for how to spend the remaining weeks:
+**measure robustness explicitly, and do not let a tie at sigma=0 decide.**
+
+The transfer gap is now 0.010 auc, down from 0.026, so raising CV and closing
+the remainder are finally comparable in value. Podium is 0.957-0.960 auc
+against our 0.9526; first place is 0.0143 log loss away.
+
+Leave-one-center-out on our own data still shows no drop (0.9370 against 0.9357
+5-fold), so internal splits remain unable to simulate the test centers. The
+stress test is the substitute and it has now been validated against reality.
 
 ## Open work
 
