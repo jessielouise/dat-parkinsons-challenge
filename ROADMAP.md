@@ -294,10 +294,30 @@ longer "add a stream" -- it is "give an already-strong model information it
 currently cannot see", or "use information at blend time that we are throwing
 away".
 
-### N1. Multi-channel slab: transversal + coronal as one model
+### N1. Multi-channel slab -- DONE, FAILED, and it corrects the reasoning
 
-The single most promising, because it converts a *failed stream* into *added
-information*.
+    stream                     log loss     auc
+    1-channel slab (shipped)     0.2730  0.9594
+    2-channel (+ coronal)        0.3082  0.9536
+
+Swapping it into the blend costs 0.015 (0.2442 -> 0.2595). Adding it as a
+fourth stream gains 0.0005 at weight 0.1, which is noise for another weights
+file. Not shipped.
+
+**The analogy that justified it was wrong.** The argument was: this is like the
+morphology features, which paid off by giving a strong model a measurement it
+lacked. But those features feed a gradient-boosted tree, which can decline an
+unhelpful input essentially for free -- it never splits on it. A CNN's first
+convolution must process every channel, and capacity is shared across them.
+Feeding it a weaker plane (coronal alone 0.9369 against transversal 0.9569)
+does not add a fact available on demand; it splits a fixed budget across two
+signals of unequal quality and spends capacity learning to suppress one.
+
+**"Add information to a strong model" is only cheap when the model can decline
+the information.** For trees, adding is nearly free. For a fixed-capacity CNN,
+every channel is a tax.
+
+Original reasoning, kept for the record:
 
 Coronal as its own stream tied and was dropped. But a 2D transversal slab
 structurally cannot represent z-extent -- it projects that axis away entirely --

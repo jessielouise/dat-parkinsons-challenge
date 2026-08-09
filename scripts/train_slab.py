@@ -47,6 +47,16 @@ def build_levels(cache, rois, args, device):
     validation and for the final predictions.
     """
     spacings = (2.0,) + tuple(s for s in NATIVE_SPACINGS if s > 2.0) if args.multires else (2.0,)
+    # Which projection planes become channels. Coronal on its own tied as a
+    # separate stream and was dropped, but a transversal slab projects the z
+    # axis away entirely and coronal is precisely the view that carries it. As
+    # a second channel it stops competing with the strongest model and starts
+    # informing it -- the same shape as the morphology features, which paid off
+    # by giving an existing model a measurement it lacked.
+    #
+    # Both planes put x (left-right) on the first image axis, so the existing
+    # horizontal flip mirrors every channel correctly with no special casing.
+    axes = [2, 1] if args.channels == "trans_cor" else [args.axis]
     levels = []
     for sp in spacings:
         rows = []
@@ -63,11 +73,12 @@ def build_levels(cache, rois, args, device):
                 )
                 block = t.squeeze(1).cpu().numpy()
             for vol in block:
-                rows.append(
-                    make_slab(vol, rois, axis=args.axis, slices=args.slices, size=args.size)
-                )
+                planes = [
+                    make_slab(vol, rois, axis=a, slices=args.slices, size=args.size) for a in axes
+                ]
+                rows.append(planes[0] if len(planes) == 1 else np.stack(planes))
         levels.append(np.stack(rows))
-        print(f"  level spacing {sp}mm built", flush=True)
+        print(f"  level spacing {sp}mm built ({len(axes)} channel(s))", flush=True)
     return levels, spacings
 
 
@@ -146,6 +157,9 @@ def main() -> None:
                          "overfit, but that predates the robustness instruments.")
     ap.add_argument("--blocks", default="1,1,2", help="Residual blocks per stage.")
     ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--channels", choices=("trans", "trans_cor"), default="trans",
+                    help="trans_cor stacks the coronal projection as a second channel, "
+                         "giving the model the z-extent a transversal slab projects away.")
     ap.add_argument("--polar", action="store_true",
                     help="Unwrap each hemisphere into (radius, angle) instead of a Cartesian crop.")
     ap.add_argument("--multires", action="store_true",

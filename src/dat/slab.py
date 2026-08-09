@@ -217,11 +217,18 @@ def augment2d(batch: torch.Tensor, generator=None, blur: bool = True) -> torch.T
         k = torch.arange(-radius, radius + 1, device=device, dtype=torch.float32)
         kern = torch.exp(-(k.unsqueeze(0) ** 2) / (2 * sigma.clamp_min(1e-3).unsqueeze(1) ** 2))
         kern = kern / kern.sum(dim=1, keepdim=True)
-        x = batch.reshape(1, n, *batch.shape[2:])
-        x = F.conv2d(x, kern.view(n, 1, 2 * radius + 1, 1), groups=n, padding=(radius, 0))
-        x = F.conv2d(x, kern.view(n, 1, 1, 2 * radius + 1), groups=n, padding=(0, radius))
-        batch = x.reshape(n, 1, *batch.shape[2:])
-        amp = rand(n, 1, 1, 1) * 0.10
+        # Fold channels into the group dimension as well as the batch, so a
+        # multi-channel slab (transversal plus coronal) blurs correctly. Each
+        # sample's kernel is repeated across its channels, so both planes of a
+        # scan are degraded by the same simulated resolution rather than by two
+        # independent draws -- they come from one acquisition.
+        c = batch.shape[1]
+        k = kern.repeat_interleave(c, dim=0)
+        x = batch.reshape(1, n * c, *batch.shape[2:])
+        x = F.conv2d(x, k.view(n * c, 1, 2 * radius + 1, 1), groups=n * c, padding=(radius, 0))
+        x = F.conv2d(x, k.view(n * c, 1, 1, 2 * radius + 1), groups=n * c, padding=(0, radius))
+        batch = x.reshape(n, c, *batch.shape[2:])
+        amp = rand(n, 1, 1, 1) * 0.10  # broadcasts across channels
         batch = batch + amp * torch.randn(batch.shape, device=device, generator=generator)
 
     batch = batch * (1.0 + 0.2 * (rand(n, 1, 1, 1) - 0.5))
