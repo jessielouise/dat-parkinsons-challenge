@@ -135,10 +135,33 @@ configuration is well supported and does not change. And the bias concentrates
 in the largest center: excluding 2.46 (n=528, 39% of the data) swings the choice
 to (0.4, 0.25, 0.35), which costs 0.011 when applied back to it.
 
-This is a **lower bound**. It cannot measure bias in the feature set,
-architectures, epoch counts or slab geometry, all of which were also chosen
-against this CV and are baked into the predictions themselves. Undoing those
-would mean rebuilding every stream per center.
+Confirmed by the full rebuild (`scripts/full_holdout.py`), which retrains all
+three streams from scratch per center rather than reusing fold models:
+
+    pooled honest   0.2564   auc 0.9601
+    pooled cv       0.2506   auc 0.9621
+    total bias     +0.0058
+
+Almost exactly the blend-weight figure, so retraining every stream added
+nothing beyond it. **The bias lives in the blend-weight choice, not in the
+models.** Per-center deltas do not track data loss either -- 3.9 lost 24% of
+the training set and moved +0.0007, 3.3 lost 3% and moved +0.0123 -- so these
+are bias and noise rather than starvation.
+
+Still a lower bound in principle: the feature set, architectures, epoch counts
+and slab geometry were chosen against this CV and cannot be re-derived without
+redoing the project seven times. But since the full rebuild found no more bias
+than the cheap nested test, that residual is probably small.
+
+### The gap, decomposed
+
+    CV 0.2506  ->  honest 0.2564  ->  leaderboard 0.2695
+               +0.0058 bias       +0.0131 unexplained
+
+30% selection bias. 0% resolution shift. **70% is a genuine population
+difference**: the test centers are harder or otherwise unlike any of our seven,
+and no amount of internal validation can simulate them. Expect roughly
+honest-CV + 0.013 on future submissions.
 
 ### 5. Diagnose the residual
 
