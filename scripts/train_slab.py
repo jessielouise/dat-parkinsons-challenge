@@ -71,9 +71,10 @@ def build_levels(cache, rois, args, device):
     return levels, spacings
 
 
-def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None, polar=False):
+def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None, polar=False,
+              arch=None):
     torch.manual_seed(seed)
-    model = SlabNet(in_channels=X.shape[1] if X.ndim == 4 else 1).to(device)
+    model = SlabNet(in_channels=X.shape[1] if X.ndim == 4 else 1, **(arch or {})).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     steps = max(1, len(train_idx) // batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * steps, pct_start=0.25)
@@ -140,6 +141,11 @@ def main() -> None:
                     help="Projection axis: 2 transversal, 1 coronal, 0 sagittal.")
     ap.add_argument("--slices", type=int, default=SLAB_SLICES)
     ap.add_argument("--size", type=int, default=SLAB_SIZE)
+    ap.add_argument("--widths", default="16,32,64",
+                    help="Channels per stage. Capacity was held low because 1362 volumes "
+                         "overfit, but that predates the robustness instruments.")
+    ap.add_argument("--blocks", default="1,1,2", help="Residual blocks per stage.")
+    ap.add_argument("--dropout", type=float, default=0.3)
     ap.add_argument("--polar", action="store_true",
                     help="Unwrap each hemisphere into (radius, angle) instead of a Cartesian crop.")
     ap.add_argument("--multires", action="store_true",
@@ -147,7 +153,17 @@ def main() -> None:
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    arch = {
+        "widths": tuple(int(w) for w in args.widths.split(",")),
+        "blocks": tuple(int(b) for b in args.blocks.split(",")),
+        "dropout": args.dropout,
+    }
+    if len(arch["widths"]) != len(arch["blocks"]):
+        raise SystemExit("--widths and --blocks must have the same number of stages")
+    n_par = sum(p.numel() for p in SlabNet(**arch).parameters())
     print(f"device: {device}  torch {torch.__version__}")
+    print(f"arch widths={arch['widths']} blocks={arch['blocks']} dropout={args.dropout} "
+          f"-> {n_par:,} params")
 
     data_dir = Path(args.data_dir)
     rois = load_rois()
@@ -180,7 +196,7 @@ def main() -> None:
         print(f"\n=== fold {k}/{len(folds)}  train={len(train_idx)} val={len(val_idx)} ===")
         logits = []
         for seed in range(args.seeds):
-            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar)
+            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar, arch)
             logits.append(predict(model, X[val_idx], device, polar=args.polar))
             torch.save(
                 {kk: v.cpu() for kk, v in model.state_dict().items()},
@@ -206,7 +222,7 @@ def main() -> None:
 
     print("\nRefitting on all data...")
     for seed in range(args.seeds):
-        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar)
+        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar, arch)
         torch.save(
             {kk: v.cpu() for kk, v in model.state_dict().items()},
             data_dir / f"{args.tag}_full_seed{seed}.pt",

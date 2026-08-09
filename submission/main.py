@@ -164,7 +164,11 @@ def load_ensemble():
             if not path.exists():
                 log.warning("Missing CNN weights %s, skipping that stream.", spec["file"])
                 continue
-            model = architectures[spec.get("arch", "datnet")]()
+            # Architecture kwargs travel in the config beside the weights.
+            # SlabNet's defaults are the 151k configuration; the shipped slab is
+            # deeper, and relying on a default here would mean a silent
+            # mismatch every time the architecture is tuned.
+            model = architectures[spec.get("arch", "datnet")](**spec.get("arch_kwargs", {}))
             model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
             model.to(device).eval()
             loaded.append(

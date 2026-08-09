@@ -172,6 +172,32 @@ honest-CV + 0.013 on future submissions.
 - Center 3.3 has five scans carrying 74% of its loss. If the test set contains
   more of that kind, it would show up exactly like this.
 
+### 6. Capacity -- DONE, depth helps, width does not
+
+The small-model constraint was set because 1362 volumes overfit, and that was
+correct at the time. It predates the robustness instruments, so it was worth
+retesting: what made capacity dangerous here was overfitting to *acquisition*,
+which the stress test now detects and multi-resolution training actively
+prevents.
+
+    config                      params      auc   log loss
+    16/32/64  blocks 1,1,2        151k   0.9569     0.2783
+    24/48/96  blocks 1,1,2        339k   0.9551     0.2836
+    32/64/128 blocks 1,1,2        602k   0.9539     0.2831
+    16/32/64  blocks 2,2,3        248k   0.9594     0.2730
+    16/32/64/128 blocks 1,1,2,2   677k   0.9538     0.3150
+
+Every width increase hurt. More residual blocks at unchanged channel width
+helped -- more representational depth without the parameter growth. The extra
+stage was worst of all.
+
+The gate was the stress test, since a deeper model learning scanner texture is
+exactly the failure this guards against. It did not happen: deeper wins at every
+simulated spacing (0.2730/0.2632/0.2621/0.2650 against
+0.2783/0.2701/0.2683/0.2696) with the same negative degradation.
+
+Blend 0.2501 -> 0.2437, auc 0.9621 -> 0.9638, CI [-0.0116,-0.0013]. Shipped.
+
 ## Ruled out
 
 | idea | outcome |
