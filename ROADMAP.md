@@ -280,3 +280,97 @@ something structurally new rather than tuning.
 - **Check a published recipe's constants against our own geometry.** Six slices
   covered a fifth of this striatum (0.81 auc); thirty covered it (0.95). The
   same mistake sank the multi-template work. The check takes 90 seconds.
+
+## New ideas, 2026-08-09
+
+Written after five failed fourth views, a flat tuning surface, and the gap
+decomposition. Ordered by expected value, with the reasoning that generated
+each rather than a generic list.
+
+The constraint that shapes all of them: **a new stream must approach the
+existing ones in strength before its independence buys anything** (extrastriatal
+at 0.60 auc and correlation 0.18 drew zero weight). So the productive move is no
+longer "add a stream" -- it is "give an already-strong model information it
+currently cannot see", or "use information at blend time that we are throwing
+away".
+
+### N1. Multi-channel slab: transversal + coronal as one model
+
+The single most promising, because it converts a *failed stream* into *added
+information*.
+
+Coronal as its own stream tied and was dropped. But a 2D transversal slab
+structurally cannot represent z-extent -- it projects that axis away entirely --
+and coronal is exactly the view that carries it. Feeding both as two channels of
+the shipped SlabNet gives the strongest model the one thing it is blind to,
+rather than asking a weak model to be independent.
+
+This is the same shape as the morphology features (-0.054), which worked by
+giving an existing strong model a measurement it lacked, not by adding a model.
+
+Cheap: SlabNet already takes `in_channels`, used by the polar experiment.
+
+### N2. Condition the blend on scan geometry
+
+Blend weights are fixed, but the full holdout showed the optimal weights differ
+per center -- (0.3,0.15,0.55) for five centers, (0.4,0.25,0.35) when 2.46 is
+excluded, (0.2,0.2,0.6) for 2.4. Some of that is noise, but some may be real:
+the slab may deserve more weight on coarse scans where projection suppresses
+noise, and less on fine ones.
+
+Critically, **voxel spacing and matrix size are observable at test time**, per
+scan, with no leakage. A blend whose weights are a function of spacing is
+legitimate and reproducible under the per-sample independence rule.
+
+Risk: this is exactly where selection bias lives (+0.0058 measured, all of it
+from weight choice). Must be nested per center or it will look better and
+transfer worse. Any gain under 0.006 should be treated as unproven.
+
+### N3. Slab from the fine grid
+
+The slab projects the 2mm coarse volume. A 1.5mm cache already exists and is
+used by the 3D CNN. Projecting *that* gives the strongest stream ~1.8x the
+in-plane detail for free, and the multi-resolution machinery already handles the
+robustness question this raises.
+
+Cheap and untried. The reason it was never tried is simply that the slab was
+built before the fine cache mattered.
+
+### N4. Label smoothing
+
+Every model trains with plain BCE. Log loss punishes confident errors, and the
+one thing we know about the leaderboard is that our models are slightly
+overconfident there. Label smoothing is the standard, principled way to damp
+that, and unlike a clip it acts during training rather than clamping afterwards.
+
+Cheap to test on the slab. Would want the stress test as the gate, since the
+benefit should show up under shift rather than at sigma=0.
+
+### N5. Geometric test-time augmentation
+
+We average over the mirror only. Resolution TTA failed for a specific and
+well-understood reason -- blur only ever adds, so extra views are strictly worse.
+Small rotations and shifts do not have that asymmetry: they are symmetric
+perturbations around the observed scan.
+
+We use four minutes of a three-hour budget, so this is free. Modest expected
+gain, but it is the one form of averaging not yet exploited.
+
+### N6. Ship the fold models rather than the refit
+
+Standard practice, never done here because it cannot be measured honestly with
+our own out-of-fold predictions (four of five fold models saw any given training
+scan). Averaging five models each trained on 80% usually beats one trained on
+100%, and inference cost is irrelevant at our budget.
+
+Would ship on prior rather than measurement, which is against the discipline
+that has served this project -- so it is listed last, and only worth doing if
+something independent corroborates it.
+
+### Explicitly not worth trying
+
+- **More streams of the same kind.** Five attempts, one rule, no exceptions.
+- **Re-parameterizations.** Polar settled it: same information, same errors.
+- **More tuning of epochs/depth/width.** Audited and at a local optimum.
+- **Anything that only improves sigma=0 CV.** The gap is 70% population
+  difference; internal gains that do not survive the stress test are noise.
