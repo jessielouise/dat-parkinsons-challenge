@@ -111,16 +111,34 @@ did not move: 0.2515 -> 0.2516, CI [-0.0026,+0.0028]. The blend already averages
 three streams, so within-stream averaging has little left to remove. Not
 shipped; it would triple the slab weights in the zip for nothing.
 
-### 4. Measure accumulated selection bias -- now the leading candidate
+### 4. Accumulated selection bias -- DONE, real, +0.0064
 
-Dozens of decisions have now been made against one CV -- features, weights,
-epochs, architectures, thresholds. Each leaks a little, and the total could be
-a real share of the unexplained 0.04.
+Grouped CV already fits each model without the center it scores, so
+model-fitting bias was never the issue. The untested bias was in everything
+chosen *from* those out-of-fold predictions -- blend weights, clip bound --
+using data that includes every center then evaluated on.
 
-The clean test is a center held out from *all* development and touched once at
-the end. It costs training data and is awkward this late, but if selection bias
-is material then we are optimising a number that has drifted from reality, and
-no modelling fixes that.
+Nesting that selection (choose on the other centers, apply to this one) gives:
+
+    pooled, nested selection   0.2565   auc 0.9599
+    pooled, in-sample          0.2501   auc 0.9622
+    selection bias            +0.0064   CI [+0.0036,+0.0092]
+
+Significant, and **33% of the 0.0197 CV-to-leaderboard gap**.
+
+**Quote 0.2565, not 0.2498.** Everything reported before this was ~0.006
+optimistic.
+
+Two details matter for what we ship. The weights are stable -- five of seven
+centers independently choose exactly (0.3, 0.15, 0.55) -- so the shipped
+configuration is well supported and does not change. And the bias concentrates
+in the largest center: excluding 2.46 (n=528, 39% of the data) swings the choice
+to (0.4, 0.25, 0.35), which costs 0.011 when applied back to it.
+
+This is a **lower bound**. It cannot measure bias in the feature set,
+architectures, epoch counts or slab geometry, all of which were also chosen
+against this CV and are baked into the predictions themselves. Undoing those
+would mean rebuilding every stream per center.
 
 ### 5. Diagnose the residual
 
