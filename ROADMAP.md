@@ -198,6 +198,41 @@ simulated spacing (0.2730/0.2632/0.2621/0.2650 against
 
 Blend 0.2501 -> 0.2437, auc 0.9621 -> 0.9638, CI [-0.0116,-0.0013]. Shipped.
 
+### 7. Audit of decisions made early -- DONE, one win, everything else confirmed
+
+The capacity result raised a general question: which other settings were chosen
+for reasons that have since dissolved? Six were re-tested.
+
+Free, from existing predictions -- all confirmed:
+
+- **clip 0.005**: costs 0.0005 against 0.000, within noise. The insurance
+  rationale still holds. Unchanged.
+- **the 3D CNN stream**: dropping it costs +0.0033, CI [-0.0012,+0.0084], a tie
+  now that the slab is far stronger and they correlate 0.92. Point estimate
+  favours keeping and it costs nothing, so it stays -- but it is no longer
+  clearly earning its 0.15.
+- **the 42 features**: no feature has zero splits. Nothing to prune.
+
+On GPU -- all confirmed, and one hypothesis refuted:
+
+    slab blocks 3,3,4 @80     0.9592 / 0.2801   worse than 2,2,3 (0.9594/0.2730)
+    slab 2,2,3 @160 epochs    0.9485 / 0.4008   much worse than @80
+    3D CNN @100, blur+resample 0.9349 / 0.3977  worse than @40 (0.9397/0.3155)
+
+The 40-epoch cap on the 3D CNN was the best candidate for a dissolved
+constraint: it was set when only mirror-and-shift augmentation existed.
+Augmentation did help at 100 epochs -- 0.9249/0.4295 originally against
+0.9349/0.3977 now -- but recovered only about a third of the penalty, and 40
+still wins comfortably. **The cap is genuine, not stale.**
+
+blocks 2,2,3 is a real local optimum rather than a lucky point: 1,1,2 is worse
+and 3,3,4 is worse.
+
+So the "old constraints may have dissolved" pattern was right once (capacity)
+and wrong twice. Epochs, depth, width, clip, feature count and stream
+composition are all now confirmed at a local optimum. Further gains need
+something structurally new rather than tuning.
+
 ## Ruled out
 
 | idea | outcome |
