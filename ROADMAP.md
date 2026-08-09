@@ -250,6 +250,7 @@ something structurally new rather than tuning.
 | sagittal projection | zero blend weight |
 | MedicalNet pretraining | 0.9027 auc, zero weight; CT/MR to SPECT domain gap |
 | polar unwrapping (4th view) | 0.9328 auc, zero weight; **correlates 0.87-0.91, not decorrelated at all** |
+| extrastriatal signal | 0.6016 auc, zero weight; **correlates 0.15-0.20 -- genuinely independent and nearly empty** |
 
 ## Rules that have earned their place
 
@@ -262,6 +263,12 @@ something structurally new rather than tuning.
   decorrelated stream ever built here (0.61) and drew zero weight; MedicalNet's
   correlation *rose* 0.757 to 0.821 as it improved. A stream must be different
   *and* strong.
+- **Independence without signal is worth nothing, and the threshold is high.**
+  Three streams now bracket it: extrastriatal at 0.60 auc and correlation
+  0.15-0.20 (essentially independent), sagittal at 0.80 auc and 0.61,
+  MedicalNet at 0.90 auc and 0.82. All three drew exactly zero weight against a
+  blend whose members sit at 0.94-0.96. A candidate needs to be close to the
+  existing streams in strength before its independence buys anything.
 - **Decorrelation comes from different information, not different
   parameterization.** Polar unwrapping changes how the striatum is described
   completely -- radius and angle instead of x and y -- and correlates 0.87-0.91
