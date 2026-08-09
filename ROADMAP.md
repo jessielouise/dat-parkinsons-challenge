@@ -77,13 +77,32 @@ auc 0.9612 -> 0.9622, a tie at native (CI [-0.0055,+0.0020]) and better
 everywhere coarser. Shipped on the same reasoning as blur augmentation and the
 hottest-voxel features.
 
-### 2. Calibrate for the expected shift, not for sigma=0
+### 2. Calibrate for the expected shift -- DONE, no-op, and informative
 
-Clip bound and blend weights are all chosen at sigma=0, which is demonstrably
-not where the test set sits (the leaderboard implies sigma~1.1). Re-selecting
-them to minimise loss at that shift, or averaged across the plausible range,
-targets the log-loss half of the gap directly. Free -- `scripts/stress_test.py`
-already produces the curves.
+Re-scoring the shipped blend across simulated acquisition spacings
+(`scripts/calibrate_for_shift.py`):
+
+    spacing   log loss     auc
+       2.00     0.2506  0.9621
+       2.46     0.2495  0.9619
+       3.00     0.2487  0.9622
+       3.50     0.2524  0.9608
+       3.90     0.2500  0.9617
+       4.42     0.2535  0.9604
+
+The whole range spans 0.005 log loss and 0.002 auc. Re-optimising the weights
+and clip at each operating point moves them barely at all -- 0.30/0.15/0.55 at
+native, 0.30/0.10/0.60 at 3.0mm, 0.25/0.15/0.60 averaged -- and every variant
+lands within 0.002 of what is already shipped. Nothing to fix.
+
+**Which rules out resolution shift as the remaining explanation.** Locating the
+leaderboard on this curve now fails: both submissions map off the end of it,
+because the curve never rises far enough to reach the observed +0.020 offset.
+The robustness work closed that channel and a gap of the same size survived it.
+
+With auc also falling (CV 0.9622 to 0.9526) and prior shift being unable to move
+auc, the residual is genuine discrimination loss on the test population --
+neither miscalibration nor acquisition physics. That promotes items 4 and 5.
 
 ### 3. Seed ensembling -- DONE, tie
 
@@ -92,7 +111,7 @@ did not move: 0.2515 -> 0.2516, CI [-0.0026,+0.0028]. The blend already averages
 three streams, so within-stream averaging has little left to remove. Not
 shipped; it would triple the slab weights in the zip for nothing.
 
-### 4. Measure accumulated selection bias
+### 4. Measure accumulated selection bias -- now the leading candidate
 
 Dozens of decisions have now been made against one CV -- features, weights,
 epochs, architectures, thresholds. Each leaks a little, and the total could be
