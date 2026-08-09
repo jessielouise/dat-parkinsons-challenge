@@ -160,9 +160,11 @@ class SlabNet(nn.Module):
     configuration. `python -m dat.slab` prints the parameter count.
     """
 
-    def __init__(self, widths: tuple[int, ...] = (16, 32, 64), blocks=(1, 1, 2), dropout: float = 0.3):
+    def __init__(self, widths: tuple[int, ...] = (16, 32, 64), blocks=(1, 1, 2), dropout: float = 0.3,
+                 in_channels: int = 1):
         super().__init__()
-        layers = [nn.Conv2d(1, widths[0], 3, padding=1, bias=False), nn.GroupNorm(8, widths[0]), nn.SiLU()]
+        layers = [nn.Conv2d(in_channels, widths[0], 3, padding=1, bias=False),
+                  nn.GroupNorm(8, widths[0]), nn.SiLU()]
         in_ch = widths[0]
         for stage, (w, n) in enumerate(zip(widths, blocks)):
             for b in range(n):

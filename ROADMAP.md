@@ -188,6 +188,7 @@ honest-CV + 0.013 on future submissions.
 | coronal projection | tie |
 | sagittal projection | zero blend weight |
 | MedicalNet pretraining | 0.9027 auc, zero weight; CT/MR to SPECT domain gap |
+| polar unwrapping (4th view) | 0.9328 auc, zero weight; **correlates 0.87-0.91, not decorrelated at all** |
 
 ## Rules that have earned their place
 
@@ -200,6 +201,14 @@ honest-CV + 0.013 on future submissions.
   decorrelated stream ever built here (0.61) and drew zero weight; MedicalNet's
   correlation *rose* 0.757 to 0.821 as it improved. A stream must be different
   *and* strong.
+- **Decorrelation comes from different information, not different
+  parameterization.** Polar unwrapping changes how the striatum is described
+  completely -- radius and angle instead of x and y -- and correlates 0.87-0.91
+  with the existing streams, exactly like everything else. The slab decorrelates
+  because projecting through z genuinely *discards* information and changes the
+  noise model; re-describing the same plane does not. A candidate fourth view
+  should be asked what information it removes or adds, not how differently it
+  looks at the same thing.
 - **Check a published recipe's constants against our own geometry.** Six slices
   covered a fifth of this striatum (0.81 auc); thirty covered it (0.95). The
   same mistake sank the multi-template work. The check takes 90 seconds.

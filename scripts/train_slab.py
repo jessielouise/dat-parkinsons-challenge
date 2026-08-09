@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dat.cnn import NATIVE_SPACINGS  # noqa: E402
 from dat.features import load_rois  # noqa: E402
+from dat.polar import augment_polar, make_polar  # noqa: E402
 from dat.slab import PLANES, SLAB_SIZE, SLAB_SLICES, SlabNet, augment2d, make_slab  # noqa: E402
 from dat.validation import grouped_folds, infer_center, report  # noqa: E402
 
@@ -70,9 +71,9 @@ def build_levels(cache, rois, args, device):
     return levels, spacings
 
 
-def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None):
+def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None, polar=False):
     torch.manual_seed(seed)
-    model = SlabNet().to(device)
+    model = SlabNet(in_channels=X.shape[1] if X.ndim == 4 else 1).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     steps = max(1, len(train_idx) // batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * steps, pct_start=0.25)
@@ -96,8 +97,9 @@ def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None
                 batch_np = np.stack([levels[p][i] for p, i in zip(pick, idx)])
             else:
                 batch_np = X[idx]
-            xb = torch.from_numpy(batch_np).unsqueeze(1).to(device)
-            xb = augment2d(xb, generator=gen)
+            xb = torch.from_numpy(batch_np).to(device)
+            xb = xb if xb.ndim == 4 else xb.unsqueeze(1)
+            xb = augment_polar(xb, generator=gen) if polar else augment2d(xb, generator=gen)
             loss = loss_fn(model(xb), yt[torch.from_numpy(idx).to(device)])
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -110,13 +112,18 @@ def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None
 
 
 @torch.no_grad()
-def predict(model, X, device, batch_size=64):
+def predict(model, X, device, batch_size=64, polar=False):
     """Mirror-averaged in logit space, matching the other streams."""
     model.eval()
     out = []
     for i in range(0, len(X), batch_size):
-        xb = torch.from_numpy(X[i : i + batch_size]).unsqueeze(1).to(device)
-        z = 0.5 * (model(xb) + model(torch.flip(xb, dims=[2])))
+        xb = torch.from_numpy(X[i : i + batch_size]).to(device)
+        xb = xb if xb.ndim == 4 else xb.unsqueeze(1)
+        if polar:
+            mir = xb.flip(dims=[3]).roll(1, dims=3).flip(dims=[1])
+        else:
+            mir = torch.flip(xb, dims=[2])
+        z = 0.5 * (model(xb) + model(mir))
         out.append(z.cpu().numpy())
     return np.concatenate(out)
 
@@ -133,6 +140,8 @@ def main() -> None:
                     help="Projection axis: 2 transversal, 1 coronal, 0 sagittal.")
     ap.add_argument("--slices", type=int, default=SLAB_SLICES)
     ap.add_argument("--size", type=int, default=SLAB_SIZE)
+    ap.add_argument("--polar", action="store_true",
+                    help="Unwrap each hemisphere into (radius, angle) instead of a Cartesian crop.")
     ap.add_argument("--multires", action="store_true",
                     help="Train on slabs resampled through several native spacings.")
     args = ap.parse_args()
@@ -155,7 +164,12 @@ def main() -> None:
 
     print(f"Building {args.size}x{args.size} {PLANES[args.axis]} slabs "
           f"({args.slices} slices, multires={args.multires})...", flush=True)
-    levels, spacings = build_levels(cache, rois, args, device)
+    if args.polar:
+        levels = [np.stack([make_polar(np.asarray(cache[i], dtype=np.float32), rois)
+                            for i in range(cache.shape[0])])]
+        spacings = ("polar",)
+    else:
+        levels, spacings = build_levels(cache, rois, args, device)
     X = levels[0]
     print(f"  {len(levels)} level(s) {spacings}, {sum(l.nbytes for l in levels) / 1e6:.1f} MB total")
 
@@ -166,8 +180,8 @@ def main() -> None:
         print(f"\n=== fold {k}/{len(folds)}  train={len(train_idx)} val={len(val_idx)} ===")
         logits = []
         for seed in range(args.seeds):
-            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed, levels)
-            logits.append(predict(model, X[val_idx], device))
+            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar)
+            logits.append(predict(model, X[val_idx], device, polar=args.polar))
             torch.save(
                 {kk: v.cpu() for kk, v in model.state_dict().items()},
                 data_dir / f"{args.tag}_fold{k}_seed{seed}.pt",
@@ -192,7 +206,7 @@ def main() -> None:
 
     print("\nRefitting on all data...")
     for seed in range(args.seeds):
-        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed, levels)
+        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar)
         torch.save(
             {kk: v.cpu() for kk, v in model.state_dict().items()},
             data_dir / f"{args.tag}_full_seed{seed}.pt",
