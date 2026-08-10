@@ -80,6 +80,7 @@ def make_slab(
     slices: int = SLAB_SLICES,
     size: int = SLAB_SIZE,
     projection: str = SLAB_PROJECTION,
+    centre: tuple[int, int, int] | None = None,
 ) -> np.ndarray:
     """Project `slices` slices through the striatum along `axis`, then crop.
 
@@ -99,7 +100,10 @@ def make_slab(
     normalized per scan upstream, and rescaling here would break the
     correspondence with how the other streams see the same data.
     """
-    centre = striatal_centre(rois)
+    # The ROI masks live in the 2mm/96^3 frame. The fine 1.5mm cache is built
+    # already centred on the striatum, so its centre is the volume centre and
+    # the masks do not apply -- hence the override.
+    centre = centre if centre is not None else striatal_centre(rois)
     c = centre[axis]
 
     lo = max(0, c - slices // 2)

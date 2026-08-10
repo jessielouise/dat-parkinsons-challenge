@@ -46,7 +46,8 @@ def build_levels(cache, rois, args, device):
     Level 0 is always the native volume, and is the only one used for
     validation and for the final predictions.
     """
-    spacings = (2.0,) + tuple(s for s in NATIVE_SPACINGS if s > 2.0) if args.multires else (2.0,)
+    base = args.base
+    spacings = (base,) + tuple(s for s in NATIVE_SPACINGS if s > base) if args.multires else (base,)
     # Which projection planes become channels. Coronal on its own tied as a
     # separate stream and was dropped, but a transversal slab projects the z
     # axis away entirely and coronal is precisely the view that carries it. As
@@ -62,9 +63,9 @@ def build_levels(cache, rois, args, device):
         rows = []
         for start in range(0, cache.shape[0], 64):
             block = np.asarray(cache[start : start + 64], dtype=np.float32)
-            if sp > 2.0:
+            if sp > base:
                 t = torch.from_numpy(block).unsqueeze(1).to(device)
-                factor = 2.0 / sp
+                factor = base / sp
                 coarse = torch.nn.functional.interpolate(
                     t, scale_factor=factor, mode="trilinear", align_corners=False
                 )
@@ -72,9 +73,11 @@ def build_levels(cache, rois, args, device):
                     coarse, size=t.shape[2:], mode="trilinear", align_corners=False
                 )
                 block = t.squeeze(1).cpu().numpy()
+            ctr = None if base == 2.0 else tuple(d // 2 for d in cache.shape[1:])
             for vol in block:
                 planes = [
-                    make_slab(vol, rois, axis=a, slices=args.slices, size=args.size) for a in axes
+                    make_slab(vol, rois, axis=a, slices=args.slices, size=args.size, centre=ctr)
+                    for a in axes
                 ]
                 rows.append(planes[0] if len(planes) == 1 else np.stack(planes))
         levels.append(np.stack(rows))
@@ -157,6 +160,12 @@ def main() -> None:
                          "overfit, but that predates the robustness instruments.")
     ap.add_argument("--blocks", default="1,1,2", help="Residual blocks per stage.")
     ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--cache", default="cache_train_reg.npy")
+    # Base spacing of that cache. The slab has always projected the 2mm volume;
+    # the 1.5mm striatal cache already exists for the 3D CNN and gives the
+    # strongest stream ~1.3x the in-plane detail for nothing. Untried only
+    # because the slab predates the fine cache mattering.
+    ap.add_argument("--base", type=float, default=2.0)
     ap.add_argument("--channels", choices=("trans", "trans_cor"), default="trans",
                     help="trans_cor stacks the coronal projection as a second channel, "
                          "giving the model the z-extent a transversal slab projects away.")
@@ -181,7 +190,7 @@ def main() -> None:
 
     data_dir = Path(args.data_dir)
     rois = load_rois()
-    cache = np.load(data_dir / "cache_train_reg.npy", mmap_mode="r")
+    cache = np.load(data_dir / args.cache, mmap_mode="r")
     uids = pd.read_csv(data_dir / "cache_train.csv")["uid"]
     y = (
         pd.read_csv(data_dir / "train_labels_JNDlMjr.csv")

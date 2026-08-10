@@ -346,7 +346,7 @@ Risk: this is exactly where selection bias lives (+0.0058 measured, all of it
 from weight choice). Must be nested per center or it will look better and
 transfer worse. Any gain under 0.006 should be treated as unproven.
 
-### N3. Slab from the fine grid
+### N3. Slab from the fine grid -- DONE, tie
 
 The slab projects the 2mm coarse volume. A 1.5mm cache already exists and is
 used by the 3D CNN. Projecting *that* gives the strongest stream ~1.8x the
@@ -355,6 +355,22 @@ robustness question this raises.
 
 Cheap and untried. The reason it was never tried is simply that the slab was
 built before the fine cache mattered.
+
+**Result: tie.** 0.2733 / 0.9583 against the coarse slab's 0.2730 / 0.9594.
+Swapping it into the blend is slightly worse (0.2453 against 0.2442); running
+both slabs together gives 0.2419, which is -0.0023 with CI [-0.0065,+0.0016] --
+a tie, for the price of a second weights file.
+
+The two correlate **0.9761**, so the finer grid did not produce a meaningfully
+different model. Consistent with the obvious explanation: native spacings run
+1.47-4.42mm and a large share of scans sit near 3.9mm, so 1.5mm detail is
+mostly interpolated rather than measured. There was no extra information to
+find.
+
+Geometry was matched carefully so this measured resolution and not something
+else: 40 slices at 1.5mm to equal 60mm of thickness, an explicit volume-centre
+override because the ROI masks live in the 2mm frame, and base spacing 1.5 for
+the multi-resolution round trips.
 
 ### N4. Label smoothing
 
