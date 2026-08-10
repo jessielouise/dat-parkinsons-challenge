@@ -2,6 +2,50 @@
 
 Live working notes. What is left to try, what has been ruled out, and why.
 
+## Status, 2026-08-10
+
+**Shipped** (`submission.zip`, smoke-tested in the container): three streams at
+0.25 / 0.15 / 0.60 -- 42 hand-built features, a 3D CNN on the 1.5mm striatal
+grid, a 2D maximum-intensity slab with 2/2/3 blocks trained across six
+simulated acquisition spacings.
+
+    CV                0.2437 / 0.9638 auc
+    honest CV         0.2495              (CV + the measured +0.0058 selection bias)
+    expected board    ~0.263              (honest CV + the calibrated 0.013 offset)
+    best board so far 0.2695 / 0.9526 auc, rank #15 (from #35)
+
+Competition closes 2026-09-16. Submissions 1/day and 3/week; smoke tests 3/day
+and free.
+
+**Quote 0.2495, not 0.2437.** The offset retrodicts all three submissions, so
+"honest CV + 0.013" is a real prediction rather than a guess, and a CV number
+can be turned into a board expectation without spending a submission.
+
+### What is finished
+
+- **Hygiene.** Fold structure, center fingerprinting, clip selection,
+  calibration for shift, and selection bias are all measured. Nothing left
+  there moves the number.
+- **The CV-to-leaderboard gap.** Decomposed: 30% our own selection bias, 0%
+  resolution shift, 70% a genuine population difference. Internal validation
+  cannot simulate the test set, so gains must come from discrimination.
+- **The tuning surface.** Epochs, depth, width, clip, feature count and stream
+  composition audited and at a local optimum.
+- **The fourth-view search.** Five attempts, all zero weight, one rule
+  explaining every failure.
+
+### Honest read
+
+Three independent routes now reach the same conclusion: the striatal signal in
+this data is close to fully extracted. More views correlate, more resolution is
+interpolated, more capacity and more epochs overfit. The classical features, the
+3D CNN and the slab are reading the same thing three ways and the ensemble
+already has it.
+
+The next genuinely informative event is the leaderboard, which will say whether
+the +0.013 population gap holds at this level or narrows. That single fact would
+redirect the remaining month better than another marginal experiment.
+
 ## The strategy, and the evidence it worked
 
 Submission 3 (2026-08-07) landed at **#15, 0.2695 log loss / 0.9526 auc**, from
