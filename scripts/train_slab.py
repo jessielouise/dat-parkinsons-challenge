@@ -30,7 +30,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dat.cnn import NATIVE_SPACINGS  # noqa: E402
 from dat.features import load_rois  # noqa: E402
 from dat.polar import augment_polar, make_polar  # noqa: E402
-from dat.slab import PLANES, SLAB_SIZE, SLAB_SLICES, SlabNet, augment2d, make_slab  # noqa: E402
+from dat.slab import (  # noqa: E402
+    PLANES,
+    SLAB_SIZE,
+    SLAB_SLICES,
+    SlabNet,
+    augment2d,
+    make_slab,
+    tta_logits,
+)
 from dat.validation import grouped_folds, infer_center, report  # noqa: E402
 
 
@@ -86,7 +94,7 @@ def build_levels(cache, rois, args, device):
 
 
 def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None, polar=False,
-              arch=None):
+              arch=None, smoothing=0.0):
     torch.manual_seed(seed)
     model = SlabNet(in_channels=X.shape[1] if X.ndim == 4 else 1, **(arch or {})).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
@@ -95,7 +103,13 @@ def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None
     loss_fn = torch.nn.BCEWithLogitsLoss()
     gen = torch.Generator(device=device).manual_seed(seed)
     rng = np.random.default_rng(seed)
-    yt = torch.from_numpy(y).to(device)
+    # Label smoothing pulls both targets toward 0.5 by eps/2, which caps how
+    # confident gradient descent can ask the logits to become. Applied to the
+    # targets rather than to the outputs on purpose: a clip clamps a prediction
+    # after the model has already committed to it, whereas this changes what the
+    # model is trained to want. The floor it induces is eps/2, so eps=0.05 stops
+    # the model asking for anything past 0.975.
+    yt = torch.from_numpy(y * (1.0 - smoothing) + 0.5 * smoothing).to(device)
 
     model.train()
     for epoch in range(epochs):
@@ -127,8 +141,13 @@ def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None
 
 
 @torch.no_grad()
-def predict(model, X, device, batch_size=64, polar=False):
-    """Mirror-averaged in logit space, matching the other streams."""
+def predict(model, X, device, batch_size=64, polar=False, tta="mirror"):
+    """Mirror-averaged in logit space, matching the other streams.
+
+    `tta="geom"` adds small rotations and shifts around the observed scan. The
+    polar parameterisation keeps its own mirror, since a horizontal flip is not
+    the mirror once the hemispheres are unwrapped into (radius, angle).
+    """
     model.eval()
     out = []
     for i in range(0, len(X), batch_size):
@@ -136,9 +155,9 @@ def predict(model, X, device, batch_size=64, polar=False):
         xb = xb if xb.ndim == 4 else xb.unsqueeze(1)
         if polar:
             mir = xb.flip(dims=[3]).roll(1, dims=3).flip(dims=[1])
+            z = 0.5 * (model(xb) + model(mir))
         else:
-            mir = torch.flip(xb, dims=[2])
-        z = 0.5 * (model(xb) + model(mir))
+            z = tta_logits(model, xb, mode=tta)
         out.append(z.cpu().numpy())
     return np.concatenate(out)
 
@@ -171,6 +190,11 @@ def main() -> None:
                          "giving the model the z-extent a transversal slab projects away.")
     ap.add_argument("--polar", action="store_true",
                     help="Unwrap each hemisphere into (radius, angle) instead of a Cartesian crop.")
+    ap.add_argument("--label-smoothing", type=float, default=0.0,
+                    help="Pull the training targets toward 0.5 by eps/2. Damps overconfidence "
+                         "during training rather than clamping it afterwards.")
+    ap.add_argument("--tta", choices=("none", "mirror", "geom"), default="mirror",
+                    help="Test-time views to average over. geom adds small rotations and shifts.")
     ap.add_argument("--multires", action="store_true",
                     help="Train on slabs resampled through several native spacings.")
     args = ap.parse_args()
@@ -219,8 +243,9 @@ def main() -> None:
         print(f"\n=== fold {k}/{len(folds)}  train={len(train_idx)} val={len(val_idx)} ===")
         logits = []
         for seed in range(args.seeds):
-            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar, arch)
-            logits.append(predict(model, X[val_idx], device, polar=args.polar))
+            model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed,
+                              levels, args.polar, arch, args.label_smoothing)
+            logits.append(predict(model, X[val_idx], device, polar=args.polar, tta=args.tta))
             torch.save(
                 {kk: v.cpu() for kk, v in model.state_dict().items()},
                 data_dir / f"{args.tag}_fold{k}_seed{seed}.pt",
@@ -245,7 +270,8 @@ def main() -> None:
 
     print("\nRefitting on all data...")
     for seed in range(args.seeds):
-        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed, levels, args.polar, arch)
+        model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed,
+                          levels, args.polar, arch, args.label_smoothing)
         torch.save(
             {kk: v.cpu() for kk, v in model.state_dict().items()},
             data_dir / f"{args.tag}_full_seed{seed}.pt",

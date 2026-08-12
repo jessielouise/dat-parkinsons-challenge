@@ -239,6 +239,82 @@ def augment2d(batch: torch.Tensor, generator=None, blur: bool = True) -> torch.T
     return batch
 
 
+# Test-time views, as (rotation in degrees, x shift, y shift) in the normalized
+# coordinates `affine_grid` uses -- 0.04 is about 3 voxels of a 72-voxel slab.
+#
+# Resolution TTA failed for a reason specific to blur: blurring only ever
+# removes information, so every extra view is strictly worse than the observed
+# scan and averaging them drags the estimate down. Rotations and shifts do not
+# have that asymmetry. The scan sits somewhere inside the registration's
+# residual error, and a small rotation either way is as likely to be closer to
+# the true pose as further from it, so the perturbations bracket the observation
+# instead of degrading it.
+#
+# The magnitudes are deliberately smaller than the training augmentation (8
+# degrees, 0.06 shift): training wants to cover the range, inference wants to
+# stay inside it.
+GEOM_VIEWS = (
+    (0.0, 0.0, 0.0),
+    (-6.0, 0.0, 0.0),
+    (6.0, 0.0, 0.0),
+    (0.0, -0.04, 0.0),
+    (0.0, 0.04, 0.0),
+    (0.0, 0.0, -0.04),
+    (0.0, 0.0, 0.04),
+)
+
+
+def apply_view(batch: torch.Tensor, view: tuple[float, float, float]) -> torch.Tensor:
+    """Rotate and shift a batch by a fixed amount.
+
+    Same affine path as the training augmentation, so a view the model sees at
+    test time is sampled exactly the way its training examples were, down to the
+    interpolation and the zero padding.
+    """
+    ang, dx, dy = view
+    if ang == 0.0 and dx == 0.0 and dy == 0.0:
+        return batch
+    n = batch.shape[0]
+    a = torch.full((n,), ang * np.pi / 180.0, device=batch.device)
+    cos, sin = torch.cos(a), torch.sin(a)
+    tx = torch.full((n,), dx, device=batch.device)
+    ty = torch.full((n,), dy, device=batch.device)
+    theta = torch.stack(
+        [
+            torch.stack([cos, -sin, tx], dim=-1),
+            torch.stack([sin, cos, ty], dim=-1),
+        ],
+        dim=-2,
+    )
+    grid = F.affine_grid(theta, batch.shape, align_corners=False)
+    return F.grid_sample(batch, grid, mode="bilinear", padding_mode="zeros", align_corners=False)
+
+
+def tta_logits(model: nn.Module, batch: torch.Tensor, mode: str = "mirror") -> torch.Tensor:
+    """Average the model's logits over a set of test-time views.
+
+    Averaging happens in logit space, matching every other stream: the blend is
+    over probabilities, but within a stream the views are the same model looking
+    at one scan, and averaging log-odds is the form that treats them as repeated
+    evidence rather than as separate opinions.
+
+      - "none"   : the scan as observed.
+      - "mirror" : plus its left-right mirror, which is what ships.
+      - "geom"   : each of GEOM_VIEWS, mirrored -- 14 passes.
+    """
+    if mode == "none":
+        return model(batch)
+    views = ((0.0, 0.0, 0.0),) if mode == "mirror" else GEOM_VIEWS
+    out = None
+    for v in views:
+        xb = apply_view(batch, v)
+        # dims=[2] is the left-right axis: both projection planes put x on the
+        # first image axis, which is what makes one flip correct for either.
+        z = model(xb) + model(torch.flip(xb, dims=[2]))
+        out = z if out is None else out + z
+    return out / (2 * len(views))
+
+
 if __name__ == "__main__":
     net = SlabNet()
     print(f"SlabNet parameters: {sum(p.numel() for p in net.parameters()):,}")

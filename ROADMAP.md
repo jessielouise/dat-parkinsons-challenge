@@ -33,6 +33,9 @@ can be turned into a board expectation without spending a submission.
   composition audited and at a local optimum.
 - **The fourth-view search.** Five attempts, all zero weight, one rule
   explaining every failure.
+- **Improving the slab in isolation.** Seeds, geometric TTA and label smoothing
+  all move the slab's own number and none of them move the blend. The blend
+  already supplies both the averaging and the calibration.
 
 ### Honest read
 
@@ -295,6 +298,8 @@ something structurally new rather than tuning.
 | MedicalNet pretraining | 0.9027 auc, zero weight; CT/MR to SPECT domain gap |
 | polar unwrapping (4th view) | 0.9328 auc, zero weight; **correlates 0.87-0.91, not decorrelated at all** |
 | extrastriatal signal | 0.6016 auc, zero weight; **correlates 0.15-0.20 -- genuinely independent and nearly empty** |
+| label smoothing (N4) | +0.0124 worse in the blend; the blend is already a calibration stage |
+| geometric TTA (N5) | wins standalone at every spacing, ties in the blend everywhere |
 
 ## Rules that have earned their place
 
@@ -321,6 +326,18 @@ something structurally new rather than tuning.
   noise model; re-describing the same plane does not. A candidate fourth view
   should be asked what information it removes or adds, not how differently it
   looks at the same thing.
+- **A change to one stream must be measured in the blend, never standalone.**
+  Three results now say the same thing. Seed ensembling, geometric TTA and
+  label smoothing all improved the slab's own log loss; the first two changed
+  the blend by nothing and the third made it 0.0124 worse. Within-stream
+  variance reduction is already supplied by having three streams, and
+  within-stream calibration is already supplied by the fitted weights and clip.
+  The blend is not a passive consumer of better members.
+- **Measure inference-time changes by re-scoring saved weights.** Training here
+  is not bit-reproducible -- cuDNN's convolution backward is nondeterministic,
+  so the same seed gives different weights. A retrain-to-compare mixes the
+  change with a fresh draw of seed noise, which on this slab is worth ~0.002 and
+  was half of N5's apparent gain.
 - **Check a published recipe's constants against our own geometry.** Six slices
   covered a fifth of this striatum (0.81 auc); thirty covered it (0.95). The
   same mistake sank the multi-template work. The check takes 90 seconds.
@@ -416,25 +433,83 @@ else: 40 slices at 1.5mm to equal 60mm of thickness, an explicit volume-centre
 override because the ROI masks live in the 2mm frame, and base spacing 1.5 for
 the multi-resolution round trips.
 
-### N4. Label smoothing
+### N4. Label smoothing -- DONE, FAILED
 
-Every model trains with plain BCE. Log loss punishes confident errors, and the
-one thing we know about the leaderboard is that our models are slightly
-overconfident there. Label smoothing is the standard, principled way to damp
-that, and unlike a clip it acts during training rather than clamping afterwards.
+eps=0.05 on the shipped slab (2/2/3 blocks, multi-resolution).
 
-Cheap to test on the slab. Would want the stress test as the gate, since the
-benefit should show up under shift rather than at sigma=0.
+    stream                     log loss     auc
+    slab (shipped)               0.2730  0.9594
+    slab, smoothed               0.2695  0.9581
 
-### N5. Geometric test-time augmentation
+It does exactly what it promised standalone -- log loss down 0.0035 -- and it
+pays for that with auc, which is the tell: this is a calibration change, not a
+discrimination change. In the blend it reverses hard. At the shipped weights
+0.2447 -> 0.2572, **+0.0124 with CI [+0.0058,+0.0186]**, and re-optimising the
+weights recovers almost none of it (0.2570 at 0.25/0.20/0.55).
 
-We average over the mirror only. Resolution TTA failed for a specific and
-well-understood reason -- blur only ever adds, so extra views are strictly worse.
-Small rotations and shifts do not have that asymmetry: they are symmetric
-perturbations around the observed scan.
+The stress test was run as the gate, because "overconfident under shift" was
+the entire rationale and native-resolution CV cannot see it. It confirmed the
+kill rather than rescuing it -- smoothing leads at 2.0 and 2.46mm and trails at
+every spacing from 3.0mm out:
 
-We use four minutes of a three-hour budget, so this is free. Modest expected
-gain, but it is the one form of averaging not yet exploited.
+    spacing     shipped   smoothed
+       2.00      0.2730     0.2695
+       2.46      0.2671     0.2659
+       3.00      0.2632     0.2649
+       3.30      0.2643     0.2653
+       3.90      0.2621     0.2641
+       4.42      0.2650     0.2666
+
+The benefit shrinks as the shift grows, which is the opposite of the prediction.
+
+**Why it fails: the blend is already a calibration stage.** The weights and the
+clip are both fitted on out-of-fold predictions. Smoothing shrinks the slab's
+logits toward zero before that stage ever sees them, so a fitted calibrator
+re-solves around an already-damped input and the ensemble ends up
+underconfident. Calibrating a member of a calibrated ensemble double-counts,
+and at 0.60 weight the slab is where it costs most.
+
+### N5. Geometric test-time augmentation -- DONE, tie
+
+Seven views (native, +-6 degrees, +-0.04 shift in x and y), each mirrored, so 14
+passes instead of 2.
+
+**The asymmetry argument was right.** Resolution TTA failed because blur only
+ever removes information, so every extra view is strictly worse than the
+observed scan. Rotations and shifts bracket the observation instead, and they
+behave accordingly -- geom TTA beats the mirror at every simulated spacing, with
+auc flat to fractionally up:
+
+    spacing      mirror       geom
+       2.00      0.2730     0.2669
+       2.46      0.2671     0.2630
+       3.00      0.2632     0.2604
+       3.50      0.2637     0.2614
+       3.90      0.2621     0.2604
+       4.42      0.2650     0.2639
+
+**And it buys nothing in the blend.** At the shipped weights, native 0.2447 ->
+0.2435, CI [-0.0026,+0.0002], a tie. Across the whole acquisition range the
+blend curve is flat -- -0.0012, -0.0004, +0.0001, -0.0002, +0.0004, +0.0003 --
+averaging **-0.0001 with CI [-0.0015,+0.0012]**. This is the one case where the
+curve was checked and the curve agreed with the point: a tie everywhere, not a
+tie at one spacing.
+
+**A methodological trap worth recording.** The first run trained a fresh model
+with `--tta geom` and appeared to gain 0.0122 standalone. The fold weights are
+not bit-reproducible -- cuDNN's convolution backward picks nondeterministic
+kernels, so the same seed and the same data give different weights -- and half
+of that apparent gain was seed noise. Re-scoring the *shipped* weights under
+both TTA modes isolated the real effect at 0.0061. Any inference-time change
+must be measured by re-scoring saved weights, never by retraining.
+
+**Why the standalone gain vanishes: the blend already averages.** This is
+exactly item 3 again. Three seeds improved the slab standalone 0.2749 -> 0.2726
+and left the blend at 0.2515 -> 0.2516; fourteen geometric views improve it
+0.2730 -> 0.2669 and leave the blend at -0.0001. Both are within-stream variance
+reduction, and a three-stream blend has already removed the variance that
+averaging removes. Not shipped -- it would triple inference for nothing and add
+a code path to the container.
 
 ### N6. Ship the fold models rather than the refit
 
