@@ -117,7 +117,15 @@ def load_ensemble():
 
     ensemble.json lists streams so that models reading different views of the
     same scan can be blended. Each entry names its weights, its weight in the
-    blend, and the `grid` its inputs were built on:
+    blend, and the `grid` its inputs were built on.
+
+    A stream may name either one weights file (`file`) or several (`files`).
+    Several means the fold models: five networks each fitted on 80% of the
+    training data, averaged in logit space, instead of one refitted on 100%.
+    Both forms are accepted so an archived zip and a rebuilt one behave the
+    same.
+
+    The grids:
 
         coarse -> the 2mm/96^3 registered volume, as the classical features use
         fine   -> the 1.5mm/64^3 grid centred on the striatum
@@ -160,20 +168,27 @@ def load_ensemble():
         device = "cuda" if torch.cuda.is_available() else "cpu"
         loaded = []
         for spec in streams:
-            path = ASSETS_DIR / spec["file"]
-            if not path.exists():
-                log.warning("Missing CNN weights %s, skipping that stream.", spec["file"])
+            names = spec.get("files") or [spec["file"]]
+            members = []
+            for name in names:
+                path = ASSETS_DIR / name
+                if not path.exists():
+                    log.warning("Missing CNN weights %s, skipping that member.", name)
+                    continue
+                # Architecture kwargs travel in the config beside the weights.
+                # SlabNet's defaults are the 151k configuration; the shipped
+                # slab is deeper, and relying on a default here would mean a
+                # silent mismatch every time the architecture is tuned.
+                model = architectures[spec.get("arch", "datnet")](**spec.get("arch_kwargs", {}))
+                model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+                model.to(device).eval()
+                members.append(model)
+            if not members:
+                log.warning("No weights loaded for a %s stream, skipping it.", spec.get("grid"))
                 continue
-            # Architecture kwargs travel in the config beside the weights.
-            # SlabNet's defaults are the 151k configuration; the shipped slab is
-            # deeper, and relying on a default here would mean a silent
-            # mismatch every time the architecture is tuned.
-            model = architectures[spec.get("arch", "datnet")](**spec.get("arch_kwargs", {}))
-            model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
-            model.to(device).eval()
             loaded.append(
                 {
-                    "model": model,
+                    "models": members,
                     "weight": float(spec["weight"]),
                     "grid": spec.get("grid", "coarse"),
                 }
@@ -277,19 +292,28 @@ def predict_one(model, nifti_path: Path, ensemble=None) -> float:
 
 
 def _cnn_probability(stream, volume: np.ndarray, device: str) -> float:
-    """Score one volume with one CNN stream, averaging the mirror view.
+    """Score one volume with one CNN stream, averaging mirror and members.
 
     Mirror-averaged in logit space, matching how the out-of-fold predictions
     that chose the blend weights were produced. Scoring differently here than
     in training would silently invalidate those weights.
+
+    When a stream carries several members -- the fold models -- they are
+    averaged in the same space and at the same time, for the same reason: they
+    are one model looking at one scan several ways, not several opinions to be
+    pooled as probabilities. The blend across *streams* stays in probability
+    space, because those genuinely are different opinions.
     """
     import torch
 
     with torch.no_grad():
         t = torch.from_numpy(np.ascontiguousarray(volume, dtype=np.float32))
         t = t.unsqueeze(0).unsqueeze(0).to(device)
-        logit = 0.5 * (stream["model"](t) + stream["model"](torch.flip(t, dims=[2])))
-        return float(torch.sigmoid(logit).item())
+        flipped = torch.flip(t, dims=[2])
+        total = 0.0
+        for model in stream["models"]:
+            total = total + 0.5 * (model(t) + model(flipped))
+        return float(torch.sigmoid(total / len(stream["models"])).item())
 
 
 def main() -> None:

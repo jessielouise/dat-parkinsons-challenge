@@ -2,7 +2,7 @@
 
 Live working notes. What is left to try, what has been ruled out, and why.
 
-## Status, 2026-08-10
+## Status, 2026-08-12
 
 **Shipped** (`submission.zip`, smoke-tested in the container): three streams at
 0.25 / 0.15 / 0.60 -- 42 hand-built features, a 3D CNN on the 1.5mm striatal
@@ -11,15 +11,16 @@ simulated acquisition spacings.
 
     CV                0.2437 / 0.9638 auc
     honest CV         0.2495              (CV + the measured +0.0058 selection bias)
-    expected board    ~0.263              (honest CV + the calibrated 0.013 offset)
-    best board so far 0.2695 / 0.9526 auc, rank #15 (from #35)
+    board (sub 4)     0.2657 / 0.9542 auc, rank #14 -- shipped 2026-08-12
+    offset            +0.0162             (honest CV to board, and it grows with CV)
 
 Competition closes 2026-09-16. Submissions 1/day and 3/week; smoke tests 3/day
 and free.
 
-**Quote 0.2495, not 0.2437.** The offset retrodicts all three submissions, so
-"honest CV + 0.013" is a real prediction rather than a guess, and a CV number
-can be turned into a board expectation without spending a submission.
+**Quote 0.2495, not 0.2437.** The offset converts a CV number into a board
+expectation without spending a submission -- but it is not constant. It was
+0.0139 at sub 3 and 0.0162 at sub 4, so it grows as CV improves. Discount CV
+log-loss gains by ~40% when projecting; auc gains transfer 1:1.
 
 ### What is finished
 
@@ -52,9 +53,11 @@ consequence is that the ensemble is within about 0.005-0.01 auc of everything
 this label set can reward, and the remaining ideas are worth roughly a tenth of
 that.
 
-The next genuinely informative event is the leaderboard, which will say whether
-the +0.013 population gap holds at this level or narrows. That single fact would
-redirect the remaining month better than another marginal experiment.
+That was written before submission 4, which was the informative event it was
+waiting on. The answer: the gap **widened**, 0.0139 to 0.0162, while the auc gap
+held exactly constant at 0.0096. See "Submission 4" below. Discrimination
+transfers perfectly and confidence does not, which is the sharpest statement of
+where the remaining board loss lives.
 
 ## The ceiling on this label set
 
@@ -161,6 +164,36 @@ headroom and is entirely overfitting. Fitted honestly -- on six centers, applied
 to the seventh -- isotonic scores **0.2612**, clearly worse. Platt gives 0.2484
 (+0.0036, tie), temperature 0.2444 (-0.0004, tie). The shipped configuration is
 the optimum and there is no recalibration headroom at all.
+
+### Submission 4, and what it recalibrated -- 2026-08-12
+
+Shipped the deep-slab model. **0.2657 / 0.9542, rank #14** (from #16). Predicted
+0.263 from honest CV 0.2495 plus the 0.013 offset; missed by +0.0032. **The
+offset at this level is 0.0162, not 0.0130 -- it grew as CV improved.**
+
+The decomposition is the useful part, and needed two submissions at different
+performance levels to become visible:
+
+                     sub 3     sub 4    transferred
+    CV auc          0.9622    0.9638        +0.0016
+    board auc       0.9526    0.9542        +0.0016
+    auc gap         0.0096    0.0096              --
+    CV log loss     0.2498    0.2437        -0.0061
+    board log loss  0.2695    0.2657        -0.0038
+
+**The auc gap is exactly constant at 0.0096 across both, and auc gains transfer
+1:1.** Discrimination improvements move the board by precisely what CV says.
+
+**Log-loss gains transfer at about 62%.** The missing 38% is calibration: the
+same confidence costs more on a harder population, so part of every log-loss
+gain evaporates in transit. Future board projections should discount CV log-loss
+gains by ~40%.
+
+Applying that discount: N6 at 0.002-0.004 CV is 0.0012-0.0025 on the board, N2
+at 0.002-0.005 is 0.0012-0.0030. Both landing well puts 0.2657 at roughly
+0.260-0.263, which is #10-#11. **The podium at 0.2482 needs 0.0175 on the board,
+about 0.029 of CV improvement, and nothing measured supplies it. Top-10 is the
+honest target.**
 
 ### What this means for the board, which is scored on log loss
 
@@ -465,6 +498,13 @@ something structurally new rather than tuning.
   variance reduction is already supplied by having three streams, and
   within-stream calibration is already supplied by the fitted weights and clip.
   The blend is not a passive consumer of better members.
+- **A control must match the shipped recipe, and the script defaults do not.**
+  `train_slab.py` defaults to 40 epochs; the shipped slab trains for 80. A
+  smoothing run launched without `--epochs` was compared against the 80-epoch
+  baseline and reported twice the true penalty, and its stress-test curve came
+  out backwards -- it read as "smoothing decays faster under shift" when at
+  matched epochs it wins at every spacing. Verify a baseline replica correlates
+  with the shipped stream (0.9998 here) before trusting any comparison to it.
 - **Measure inference-time changes by re-scoring saved weights.** Training here
   is not bit-reproducible -- cuDNN's convolution backward is nondeterministic,
   so the same seed gives different weights. A retrain-to-compare mixes the
@@ -565,34 +605,51 @@ else: 40 slices at 1.5mm to equal 60mm of thickness, an explicit volume-centre
 override because the ROI masks live in the 2mm frame, and base spacing 1.5 for
 the multi-resolution round trips.
 
-### N4. Label smoothing -- DONE, FAILED
+### N4. Label smoothing -- DONE, FAILED (and first measured wrong)
 
 eps=0.05 on the shipped slab (2/2/3 blocks, multi-resolution).
 
-    stream                     log loss     auc
-    slab (shipped)               0.2730  0.9594
-    slab, smoothed               0.2695  0.9581
+**The first measurement was confounded and is corrected here.** The shipped slab
+trains for 80 epochs; `train_slab.py` defaults to 40, and the first smoothing run
+was launched without `--epochs`. So a 40-epoch smoothed model was compared
+against an 80-epoch baseline, and the reported penalty was roughly twice the
+real one. Controls at matched epochs:
 
-It does exactly what it promised standalone -- log loss down 0.0035 -- and it
-pays for that with auc, which is the tell: this is a calibration change, not a
-discrimination change. In the blend it reverses hard. At the shipped weights
-0.2447 -> 0.2572, **+0.0124 with CI [+0.0058,+0.0186]**, and re-optimising the
-weights recovers almost none of it (0.2570 at 0.25/0.20/0.55).
+    variant                epochs  smoothing   vs base blend
+    slab_e80ctl (replica)      80         --        +0.0009
+    slab_e40ctl                40         --        +0.0063
+    slab_ls80                  80       0.05        +0.0066
+    slab_ls  (first reported)  40       0.05        +0.0124
 
-The stress test was run as the gate, because "overconfident under shift" was
-the entire rationale and native-resolution CV cannot see it. It confirmed the
-kill rather than rescuing it -- smoothing leads at 2.0 and 2.46mm and trails at
-every spacing from 3.0mm out:
+The two costs are close to additive, and half of what was attributed to
+smoothing was the missing epochs. `slab_e80ctl` correlates **0.9998** with the
+shipped slab, which is what confirms the baseline's epoch count rather than
+assuming it; its +0.0009 also puts the retrain noise floor in the blend at about
+0.001, lower than the 0.002 estimated from standalone scores.
 
-    spacing     shipped   smoothed
-       2.00      0.2730     0.2695
-       2.46      0.2671     0.2659
-       3.00      0.2632     0.2649
-       3.30      0.2643     0.2653
-       3.90      0.2621     0.2641
-       4.42      0.2650     0.2666
+**The verdict survives the correction.** At matched 80 epochs, smoothing costs
+**+0.0066 with CI [+0.0034,+0.0097]** -- still clearly worse, and
+re-optimising the weights recovers none of it (0.2513 at 0.25/0.20/0.55).
 
-The benefit shrinks as the shift grows, which is the opposite of the prediction.
+**But the mechanism does not, and the stress test says the opposite of what was
+first recorded.** The confounded gate appeared to show smoothing leading at the
+two finest spacings and trailing from 3.0mm out, and that was written up as "the
+benefit shrinks as the shift grows, the opposite of the prediction". At matched
+epochs it wins at *every* spacing, with auc equal or better throughout:
+
+    spacing   plain 80ep   smoothed 80ep
+       2.00       0.2751          0.2670
+       2.46       0.2689          0.2625
+       3.00       0.2645          0.2596
+       3.30       0.2657          0.2604
+       3.90       0.2634          0.2585
+       4.42       0.2660          0.2608
+
+So smoothing genuinely improves the slab, everywhere on the acquisition curve,
+and costs 0.0066 in the blend anyway. That is not a separate failure mode from
+N5 and item 3 -- it is the same one. Seeds, geometric TTA and label smoothing
+all improve the stream on its own terms; the blend takes none of it, and takes
+smoothing worst because the fitted weights and clip already do that job.
 
 **Why it fails: the blend is already a calibration stage.** The weights and the
 clip are both fitted on out-of-fold predictions. Smoothing shrinks the slab's

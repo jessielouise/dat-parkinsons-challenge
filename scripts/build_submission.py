@@ -6,15 +6,22 @@ include the library code that main.py imports.
 
 Usage:
     python scripts/build_submission.py
+    python scripts/build_submission.py --out submission_foldens.zip
+
+`--out` exists so a variant can be built without destroying the zip that is
+currently queued for upload. The default overwrites submission.zip, which is
+what you want for the shipped bundle and emphatically not what you want while
+an experiment is in flight.
 """
 
 from __future__ import annotations
 
+import argparse
 import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-OUT = REPO / "submission.zip"
+DEFAULT_OUT = REPO / "submission.zip"
 
 # The runtime unzips this and runs main.py from the archive root, so main.py
 # must sit at the top level with its imports resolvable beside it.
@@ -53,20 +60,33 @@ def _add_tree(zf: zipfile.ZipFile, src: Path, prefix: str) -> int:
 
 
 def main() -> None:
-    if OUT.exists():
-        OUT.unlink()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=str(DEFAULT_OUT),
+                    help="Zip to write. Defaults to submission.zip.")
+    ap.add_argument("--assets", default=str(ASSETS_SRC),
+                    help="Asset directory to bundle. Lets a variant keep its own weights.")
+    args = ap.parse_args()
+    out = Path(args.out)
+    if not out.is_absolute():
+        out = REPO / out
+    assets = Path(args.assets)
+    if not assets.is_absolute():
+        assets = REPO / assets
 
-    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as zf:
+    if out.exists():
+        out.unlink()
+
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for src, arcname in INCLUDE:
             if not src.exists():
                 raise FileNotFoundError(f"Required file missing: {src}")
             zf.write(src, arcname)
 
         n_lib = _add_tree(zf, LIB_SRC, "dat")
-        n_assets = _add_tree(zf, ASSETS_SRC, "assets")
+        n_assets = _add_tree(zf, assets, "assets")
 
-    size_mb = OUT.stat().st_size / 1e6
-    print(f"Wrote {OUT} ({size_mb:.1f} MB)")
+    size_mb = out.stat().st_size / 1e6
+    print(f"Wrote {out} ({size_mb:.1f} MB)")
     print(f"  library files: {n_lib}")
     print(f"  asset files:   {n_assets}")
     if n_assets == 0:
