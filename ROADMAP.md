@@ -45,9 +45,81 @@ interpolated, more capacity and more epochs overfit. The classical features, the
 3D CNN and the slab are reading the same thing three ways and the ensemble
 already has it.
 
+A fourth route now says something stronger, and it is measured rather than
+inferred: **the residual errors are mostly scans whose image does not match
+their label.** See "The ceiling on this label set" below. The practical
+consequence is that the ensemble is within about 0.005-0.01 auc of everything
+this label set can reward, and the remaining ideas are worth roughly a tenth of
+that.
+
 The next genuinely informative event is the leaderboard, which will say whether
 the +0.013 population gap holds at this level or narrows. That single fact would
 redirect the remaining month better than another marginal experiment.
+
+## The ceiling on this label set
+
+Measured 2026-08-12 by `scripts/label_ceiling.py`, after label smoothing and
+geometric TTA joined the list of things that improve a stream and do nothing for
+the blend. The question was the one that had been deferred all project: is the
+residual the model's fault or the labels'?
+
+**60 scans (4.4%) are called wrong by all three streams at once.** That is 38%
+of the 157 errors at threshold 0.5. They are not borderline -- 52 of 60 sit past
+0.7 confidence -- and they are spread evenly across all seven centers (2.0% to
+7.7%), which is what a label problem looks like and not what an acquisition
+artifact looks like.
+
+Three streams agreeing is suggestive but not sufficient, since they correlate
+0.88-0.92 and can be wrong together for a shared reason. So the set was checked
+against a marker that is not a model output: worst-side putamen SBR, the
+standard clinical quantitative discriminator.
+
+    group                                 n    mean  median
+    normals, classified right           593   0.990   0.966
+    pathologic, classified right        709   0.562   0.548
+    unanimous error, labelled path.      38   0.942   0.916
+    unanimous error, labelled normal     22   0.506   0.589
+
+**The 38 scans labelled pathologic that every stream reads as normal are
+statistically indistinguishable from confirmed normals** (Mann-Whitney p=0.30)
+and utterly distinct from confirmed pathologic scans (p=2e-13). 37 of the 38 sit
+inside the normal population's 5-95 percentile band. Their images carry no
+dopaminergic deficit, so no model reading the image can classify them. The 22 in
+the other direction mirror it at SBR 0.506, essentially the pathologic mean.
+
+38 of 747 pathologic-labelled scans is 5.1%, which sits inside the published
+5-15% SWEDD rate for clinically diagnosed early PD.
+
+**What this prices the target at.** Flipping the 60 worst-loss labels yields auc
+0.9903, and there are exactly 60 unanimous errors -- the same population. So
+0.99 on this dataset is arithmetically equivalent to resolving 60 image-label
+mismatches that cannot be resolved from the image. The achievable ceiling here
+looks like **0.96-0.97**, and the shipped model at 0.9638 CV is already on it.
+
+**Two caveats, stated rather than buried.** The unanimous-error set is partly
+selected by a model that consumes SBR features, so 4.4% is not an unbiased
+mismatch rate; the SBR values themselves are an absolute reference and are not
+affected by that. And the label provenance is unknown to us: if these labels
+came from expert *scan reads* rather than clinical diagnosis, a normal-SBR scan
+labelled pathologic is a reading error rather than a SWEDD. That changes the
+interpretation but not the ceiling. Worth confirming from the competition
+documentation.
+
+**The consequence worth sitting with.** Optimising further against these labels
+means training the model to reproduce clinical misdiagnosis. A meaningful share
+of those 60 are cases where the model is right and the label is wrong, which is
+exactly where a DaT model earns its keep for a patient. Chasing 0.99 here would
+be chasing agreement with the error.
+
+Getting past this needs a different label set, not a better model:
+
+- **PPMI** has DaT-SPECT with multi-year follow-up, and follow-up resolves
+  SWEDDs -- many never convert, meaning the scan was right and the clinical
+  label was wrong. That is a label set on which 0.99 is a coherent target.
+- **Reframe to conversion or progression** rather than the concurrent clinical
+  label, where the model can beat the clinical read instead of imitating it.
+
+Neither is available inside this competition. Both are available afterwards.
 
 ## The strategy, and the evidence it worked
 
@@ -522,7 +594,10 @@ Would ship on prior rather than measurement, which is against the discipline
 that has served this project -- so it is listed last, and only worth doing if
 something independent corroborates it.
 
-### Explicitly not worth trying
+### Explicitly not worth trying, on this label set
+
+- **Anything aimed at the last 4%.** Those scans are image-label mismatches.
+  A model that gets them right is a model fitted to clinical error.
 
 - **More streams of the same kind.** Five attempts, one rule, no exceptions.
 - **Re-parameterizations.** Polar settled it: same information, same errors.
