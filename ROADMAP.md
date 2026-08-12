@@ -700,7 +700,45 @@ reduction, and a three-stream blend has already removed the variance that
 averaging removes. Not shipped -- it would triple inference for nothing and add
 a code path to the container.
 
-### N6. Ship the fold models rather than the refit
+### N6. Ship the fold models rather than the refit -- DONE, measured, a tie
+
+It was listed as unmeasurable, and against our own out-of-fold predictions it
+is: four of five fold models saw any given training scan. That is a fact about
+*those* predictions, not about the idea, and the idea is testable one level up.
+`scripts/nested_foldens.py` holds out a center, builds five folds inside what
+remains, averages them on the held-out center, and compares against one model
+fitted on all of what remains -- the shipped comparison exactly, with nothing
+leaking. 42 trainings, ~30 minutes, slab only (0.60 of the blend against the
+CNN's 0.15, and six times faster to train).
+
+    center      n     refit   fold-ens        delta
+      -1.0     89    0.2798     0.2842      +0.0044
+      1.47     25    0.3711     0.3166      -0.0545
+       2.3    207    0.2498     0.2314      -0.0184
+       2.4    149    0.3391     0.3078      -0.0313
+      2.46    528    0.2481     0.2480      -0.0001
+       3.3     39    0.5114     0.4818      -0.0296
+       3.9    325    0.3265     0.3346      +0.0081
+
+    pooled refit     0.2889 / 0.9578
+    pooled fold-ens  0.2830 / 0.9582
+                    -0.0059  CI [-0.0162,+0.0044]  TIE
+
+**A tie, but a different kind of tie from the others.** Five of seven centers
+favour it, which is not significant on a sign test, and the interval is wide
+because variance is dominated by seven center-sized blocks -- the measurement is
+underpowered rather than null. What separates it from geometric TTA and label
+smoothing is that **N6 chooses nothing from the data**, so it carries none of
+the +0.0058 selection bias, and its complexity cost is five weight files rather
+than a new code path with a fitted parameter.
+
+Built as `submission_foldens.zip` for the board to settle: streams in
+`main.py` now accept several weight files and average members in logit space
+alongside the mirror, backwards compatible with single-file bundles. The
+classical stream is unchanged, since no per-fold classical models were saved, so
+this covers the 0.75 of blend weight that is CNN plus slab.
+
+Original note, kept for the record:
 
 Standard practice, never done here because it cannot be measured honestly with
 our own out-of-fold predictions (four of five fold models saw any given training

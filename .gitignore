@@ -21,10 +21,16 @@ models/
 # and this repository is public. Regenerate it locally with
 # scripts/build_rois.py, which is committed. Assets are build outputs, not
 # source, and build_submission.py picks them up from disk.
-submission/assets/
+#
+# Globbed rather than named: an experiment builds its own asset directory
+# (assets_foldens/ and the like) and those carry the same derived data as
+# assets/. A pattern that only matched the one exact path would let the next
+# variant be published by an ordinary `git add -A`.
+submission/assets*/
 
-# Built submission bundles
-submission.zip
+# Built submission bundles, including variants built with
+# build_submission.py --out
+submission*.zip
 dist/
 
 # Python
