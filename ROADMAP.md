@@ -155,6 +155,32 @@ per-center selection lands at 0.2444. Clip 0.0 is chosen by every center over
 the shipped 0.005, worth 0.0001. All below the noise floor and all far below the
 +0.0058 selection bias that choosing them would incur.
 
+**A tempting artifact, recorded so it is not rediscovered.** Fitting isotonic
+regression in-sample gives 0.2281, which looks like 0.0166 of calibration
+headroom and is entirely overfitting. Fitted honestly -- on six centers, applied
+to the seventh -- isotonic scores **0.2612**, clearly worse. Platt gives 0.2484
+(+0.0036, tie), temperature 0.2444 (-0.0004, tie). The shipped configuration is
+the optimum and there is no recalibration headroom at all.
+
+### What this means for the board, which is scored on log loss
+
+The label ceiling bounds auc directly and log loss only indirectly, and those
+are not the same conclusion. **The gap to first place is comparable to the total
+remaining headroom**, so marginal gains that are irrelevant to a 0.99 auc target
+are decisive for the standing:
+
+    current best board entry            0.2695
+    built but unsubmitted, expected     ~0.263
+    first place                         ~0.2552
+    gap remaining after submitting      ~0.008
+
+Against that 0.008: submitting is worth ~0.006 and needs no new work, N6 fold
+ensembling 0.002-0.004, N2 geometry-conditioned blending 0.002-0.005 with
+selection-bias risk. Discrimination and calibration are both measured at zero.
+First place is reachable, but only by stacking small verified gains -- which is
+the opposite of the advice that follows from the auc ceiling, and the two were
+briefly conflated here.
+
 ## The strategy, and the evidence it worked
 
 Submission 3 (2026-08-07) landed at **#15, 0.2695 log loss / 0.9526 auc**, from
