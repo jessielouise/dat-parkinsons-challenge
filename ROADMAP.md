@@ -87,8 +87,20 @@ inside the normal population's 5-95 percentile band. Their images carry no
 dopaminergic deficit, so no model reading the image can classify them. The 22 in
 the other direction mirror it at SBR 0.506, essentially the pathologic mean.
 
-38 of 747 pathologic-labelled scans is 5.1%, which sits inside the published
-5-15% SWEDD rate for clinically diagnosed early PD.
+38 of 747 pathologic-labelled scans is 5.1%.
+
+**The labels are expert reads, not clinical diagnoses** (README, from the
+competition documentation), and the organizers state that roughly **one in five
+DaT exams is genuinely hard to interpret**. So these are reader disagreements,
+not SWEDDs -- a SWEDD is a clinical-diagnosis-versus-scan mismatch, and here the
+label *is* the scan read. An earlier draft of this section read the 5.1% as
+matching the published SWEDD rate; that was a coincidence, not corroboration.
+
+The ceiling argument does not depend on which it is, and is if anything firmer
+this way: it now rests on the organizers' own statement about label reliability
+rather than on an analogy to a different phenomenon. A scan whose SBR sits
+squarely in the normal range and whose label says pathologic is a scan where the
+image cannot support the label, whoever produced it.
 
 **What this prices the target at.** Flipping the 60 worst-loss labels yields auc
 0.9903, and there are exactly 60 unanimous errors -- the same population. So
@@ -96,14 +108,10 @@ the other direction mirror it at SBR 0.506, essentially the pathologic mean.
 mismatches that cannot be resolved from the image. The achievable ceiling here
 looks like **0.96-0.97**, and the shipped model at 0.9638 CV is already on it.
 
-**Two caveats, stated rather than buried.** The unanimous-error set is partly
+**One caveat, stated rather than buried.** The unanimous-error set is partly
 selected by a model that consumes SBR features, so 4.4% is not an unbiased
 mismatch rate; the SBR values themselves are an absolute reference and are not
-affected by that. And the label provenance is unknown to us: if these labels
-came from expert *scan reads* rather than clinical diagnosis, a normal-SBR scan
-labelled pathologic is a reading error rather than a SWEDD. That changes the
-interpretation but not the ceiling. Worth confirming from the competition
-documentation.
+affected by that. (The second caveat, label provenance, is now resolved above.)
 
 **The consequence worth sitting with.** Optimising further against these labels
 means training the model to reproduce clinical misdiagnosis. A meaningful share
@@ -113,13 +121,39 @@ be chasing agreement with the error.
 
 Getting past this needs a different label set, not a better model:
 
-- **PPMI** has DaT-SPECT with multi-year follow-up, and follow-up resolves
-  SWEDDs -- many never convert, meaning the scan was right and the clinical
-  label was wrong. That is a label set on which 0.99 is a coherent target.
-- **Reframe to conversion or progression** rather than the concurrent clinical
-  label, where the model can beat the clinical read instead of imitating it.
+- **PPMI** has DaT-SPECT with multi-year clinical follow-up, which is an
+  outcome rather than a read and so is not bounded by reader agreement.
+- **Reframe to conversion or progression**, where the model can beat the read
+  instead of imitating it.
 
 Neither is available inside this competition. Both are available afterwards.
+
+### Calibration is exhausted too -- DONE, three ways, all ties
+
+If discrimination is at ceiling, the remaining board lever would be confidence:
+log loss can improve on cases you cannot rank, by being right about how unsure
+to be. Measured 2026-08-12, and there is nothing there.
+
+**Stream disagreement is a strong hardness signal and already priced in.** Error
+rate across disagreement quartiles runs 1.2%, 1.2%, 10.0%, 33.7%. But the blend's
+mean prediction already tracks the observed rate in each: 0.812 vs 0.809, 0.563
+vs 0.562, 0.352 vs 0.321, 0.529 vs 0.501. Shrinking toward the base rate as a
+function of disagreement is monotonically worse; a disagreement-conditioned
+logit temperature optimises at exactly b=0.
+
+**A hedge against the population gap was refuted.** The reasoning was that a
+known +0.013 harder test population should reward more conservative confidence
+than CV selects, in the same "tie at native, wins under shift" shape that
+shipped three times. Under the held-out-center protocol all seven centers
+independently choose T=0.9 -- *sharpen*, not hedge. The model is slightly
+under-confident even on a center it never saw.
+
+**And the sharpening is too small to ship.** T=0.9 is a clean broad interior
+optimum (0.6-1.0 grid: 0.2641, 0.2577, 0.2526, 0.2490, 0.2464, 0.2447, 0.2439,
+0.2440, 0.2447) worth 0.0008, with a paired CI of [-0.0037,+0.0039]. Nested
+per-center selection lands at 0.2444. Clip 0.0 is chosen by every center over
+the shipped 0.005, worth 0.0001. All below the noise floor and all far below the
++0.0058 selection bias that choosing them would incur.
 
 ## The strategy, and the evidence it worked
 
