@@ -17,10 +17,21 @@ models/
 *.onnx
 
 # Build artifacts derived FROM the competition data. rois.npz embeds a mean
-# template image computed over all 1362 patient scans; that is derived data,
-# and this repository is public. Regenerate it locally with
-# scripts/build_rois.py, which is committed. Assets are build outputs, not
-# source, and build_submission.py picks them up from disk.
+# template image computed over all 1362 patient scans, which is derived data.
+#
+# This repository is **private** (verified 2026-08-12). The rule stands anyway,
+# for two reasons that do not depend on visibility: a repo's visibility can be
+# flipped in one click and git history is permanent, and the DrivenData
+# agreement requires deleting local copies of the data after the competition --
+# which a committed blob quietly defeats.
+#
+# Regenerate rois.npz locally with scripts/build_rois.py, which is committed.
+# Assets are build outputs, not source, and build_submission.py picks them up
+# from disk.
+#
+# Known exception: submission_classical.zip was committed in 7f726ea and
+# contains assets/rois.npz. It predates these patterns. Not urgent while the
+# repo is private, but it should not be made public without purging that blob.
 #
 # Globbed rather than named: an experiment builds its own asset directory
 # (assets_foldens/ and the like) and those carry the same derived data as
