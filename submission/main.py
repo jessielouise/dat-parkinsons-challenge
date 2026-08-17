@@ -220,7 +220,13 @@ def load_ensemble():
         cfg["clip"],
         cfg.get("cv", {}).get("log_loss", float("nan")),
     )
-    return {"streams": loaded, "device": device, "clip": cfg["clip"], "cnn_weight": total}
+    return {
+        "streams": loaded,
+        "device": device,
+        "clip": cfg["clip"],
+        "cnn_weight": total,
+        "temperature": cfg.get("temperature", 1.0),
+    }
 
 
 def predict_one(model, nifti_path: Path, ensemble=None) -> float:
@@ -301,6 +307,28 @@ def predict_one(model, nifti_path: Path, ensemble=None) -> float:
         blended += stream["weight"] * _cnn_probability(
             stream, grids[stream["grid"]], ensemble["device"]
         )
+
+    # Temperature on the blended log-odds, applied before the clip. Defaults to
+    # 1.0, which is exactly the previous behaviour.
+    #
+    # Why it exists: on centres the model has never seen, it is overconfident.
+    # scripts/domain_shift.py trains on a subset of centres and scores the rest,
+    # and the optimal temperature is above 1 in every split tried -- 1.40, 1.60,
+    # 1.80, 1.20 -- worth 0.005 to 0.054 log loss. Adding training centres does
+    # not remove it. The competition dataset spans ten centres against the seven
+    # we can identify, so the test set is that case.
+    #
+    # Held against this: choosing temperature on six centres and applying it to
+    # the seventh picks 0.9 (sharpen) for the full blend. That test softens
+    # through the blend's own clip and weights, and it never holds out a centre
+    # the *streams* did not train on. The two disagree, the board is the only
+    # instrument that settles it, and the asymmetry favours trying: unseen-centre
+    # evidence says a gain of 0.005-0.015, seen-centre evidence says a cost of
+    # about 0.002.
+    temperature = float(ensemble.get("temperature", 1.0))
+    if temperature != 1.0:
+        q = float(np.clip(blended, 1e-9, 1 - 1e-9))
+        blended = 1.0 / (1.0 + np.exp(-np.log(q / (1 - q)) / temperature))
 
     # The clip is deliberately non-zero although cross-validation prefers 0.
     # It costs ~0.0003 on CV and bounds the worst single-scan loss at 4.6
