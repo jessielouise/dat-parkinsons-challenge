@@ -155,6 +155,50 @@ def sample_grid(
     return out.astype(np.float32)
 
 
+def load_scan(path: Path):
+    """Load a NIfTI and normalise the two things unfamiliar sites vary.
+
+    Every scan this pipeline has ever seen came from the same seven scanners it
+    was built around, so the shapes and value ranges it tolerates were never
+    really tested. `scripts/fuzz_pipeline.py` tests them, and found two inputs
+    that a genuinely different centre could plausibly send.
+
+    Both matter more than their rarity suggests. A scan that raises is scored at
+    the training prior, costing ~0.70 log loss against a typical ~0.27, and
+    every such scan receives an identical probability, so it depresses AUROC
+    through ties as well. A deterministic failure of that kind would present
+    exactly as the constant CV-to-board gap we measure.
+
+    Used by both entry points -- `resample_volume` here and `highres_volume` in
+    dat.highres -- because they load the file independently, and a guard on one
+    only sent the scan down the classical fallback instead of fixing it.
+
+      - **A trailing volume axis.** SPECT and PET reconstructions very commonly
+        carry a singleton 4th dimension, and nothing in our data does, so this
+        raised and the scan was lost. Only axes beyond the third are squeezed,
+        so a genuinely multi-frame series still fails loudly rather than being
+        silently reduced to its first frame.
+      - **Non-finite voxels.** One inf moved the final probability by 0.80 while
+        the pipeline reported complete success, because it propagates through
+        the centroid and the percentile into every downstream feature. A
+        silently wrong answer is worse than a raised one: the graduated fallback
+        in main.py catches the second and nothing catches the first.
+    """
+    img = nib.load(str(path))
+    data = np.asarray(img.dataobj, dtype=np.float32)
+
+    if data.ndim > 3:
+        data = data.reshape(data.shape[:3] + (-1,))
+        if data.shape[3] != 1:
+            raise ValueError(f"expected one volume, got {data.shape[3]}")
+        data = data[..., 0]
+
+    if not np.isfinite(data).all():
+        data = np.nan_to_num(data, nan=0.0, posinf=0.0, neginf=0.0)
+
+    return img, data
+
+
 def resample_volume(
     path: Path,
     spacing: float = TARGET_SPACING,
@@ -168,8 +212,7 @@ def resample_volume(
     appropriate for SPECT: the data is already smooth and low resolution, and
     higher-order splines would introduce ringing around the sharp striatal peak.
     """
-    img = nib.load(str(path))
-    data = np.asarray(img.dataobj, dtype=np.float32)
+    img, data = load_scan(path)
 
     anchor = intensity_anchor(data, img.affine)
     out = sample_grid(data, img.affine, anchor, spacing, shape, order=order)

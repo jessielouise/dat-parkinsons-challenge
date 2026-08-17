@@ -85,7 +85,11 @@ def highres_volume(
     One load of the source, two grid samplings of it: the coarse one to locate
     the striatum, the fine one to image it.
     """
-    img = nib.load(str(path))
-    data = np.asarray(img.dataobj, dtype=np.float32)
+    # Shared with resample_volume so both entry points tolerate the same
+    # inputs. Loading independently here is what left a 4D scan falling back to
+    # the classical model even after resample_volume learned to handle it.
+    from dat.resample import load_scan
+
+    img, data = load_scan(path)
     centre = refined_centre(data, img.affine, template)
     return normalize(sample_grid(data, img.affine, centre, spacing, shape))
