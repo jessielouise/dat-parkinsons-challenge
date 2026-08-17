@@ -539,9 +539,16 @@ polar-unwrapping lesson restated with a far stronger model.
   should be asked what information it removes or adds, not how differently it
   looks at the same thing.
 - **A change to one stream must be measured in the blend, never standalone.**
-  Three results now say the same thing. Seed ensembling, geometric TTA and
-  label smoothing all improved the slab's own log loss; the first two changed
-  the blend by nothing and the third made it 0.0124 worse. Within-stream
+  Four results now say the same thing, and the fourth was paid for on the board:
+  seed ensembling, geometric TTA and label smoothing all improved the slab's own
+  log loss while the blend took nothing from the first two and lost on the third
+  -- and **fold ensembling was measured standalone, shipped, and cost +0.0066**.
+- **Anything that changes a stream's confidence scale breaks the blend.** The
+  weights and the clip are fitted against the streams' output distributions, so
+  a member that is systematically less confident arrives miscalibrated no matter
+  why. Label smoothing shrinks logits deliberately and cost +0.0066; fold
+  averaging shrinks them incidentally, by 6.1%, and cost +0.0066. Check the
+  logit spread of any replacement stream against the one it replaces. Within-stream
   variance reduction is already supplied by having three streams, and
   within-stream calibration is already supplied by the fitted weights and clip.
   The blend is not a passive consumer of better members.
@@ -808,6 +815,30 @@ CNN's 0.15, and six times faster to train).
     pooled refit     0.2889 / 0.9578
     pooled fold-ens  0.2830 / 0.9582
                     -0.0059  CI [-0.0162,+0.0044]  TIE
+
+**Submitted 2026-08-17 and it LOST: board 0.2657 -> 0.2723, +0.0066.**
+
+The nested measurement was real and the shipping decision was wrong, because
+the measurement was of the wrong thing: `nested_foldens.py` compares refit
+against fold-ensemble **for the slab alone**. This project's own rule, written
+the same day, is that a change to one stream must be measured in the blend. The
+honest per-center predictions were saved in nested_foldens.npz and could have
+been blended; that step was skipped.
+
+**The mechanism is the same one N4 failed on.** Averaging five fold models
+shrinks the logits: std 4.505 -> 4.232, mean |z| 4.175 -> 3.924, about 6.1% less
+spread. The blend's weights and clip were fitted against the refit model's
+confidence scale, so a systematically less-confident stream arrives
+miscalibrated. Label smoothing shrank logits and cost +0.0066 in the blend;
+fold ensembling shrank logits and cost +0.0066 on the board. Same mechanism,
+same magnitude, reached two different ways.
+
+**If it were ever revisited it would need the blend weights and clip re-fitted
+to the fold-ensemble stream** -- but that is weight selection, which is where
+the +0.0058 selection bias lives, for a change whose own standalone gain is a
+tie. Not worth it.
+
+**Original reading, kept because the reasoning was sound and the scope was not:**
 
 **A tie, but a different kind of tie from the others.** Five of seven centers
 favour it, which is not significant on a sign test, and the interval is wide
