@@ -42,6 +42,13 @@ SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints"}
 # fail there, not here.
 SKIP_SUFFIXES = {".joblib", ".pkl"}
 
+# Training-side modules that depend on packages the container does not have.
+# pretrained2d needs timm, which is installed locally and not in the runtime.
+# Nothing at inference imports it and its `import timm` is inside a function, so
+# bundling it is harmless today -- but it is a module that cannot import its own
+# dependency, sitting one careless import away from taking down a run.
+SKIP_NAMES = {"pretrained2d.py"}
+
 
 def _add_tree(zf: zipfile.ZipFile, src: Path, prefix: str) -> int:
     count = 0
@@ -52,7 +59,7 @@ def _add_tree(zf: zipfile.ZipFile, src: Path, prefix: str) -> int:
             continue
         if any(part in SKIP_DIRS for part in path.parts):
             continue
-        if path.suffix in SKIP_SUFFIXES:
+        if path.suffix in SKIP_SUFFIXES or path.name in SKIP_NAMES:
             continue
         zf.write(path, f"{prefix}/{path.relative_to(src).as_posix()}")
         count += 1
