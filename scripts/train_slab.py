@@ -84,7 +84,8 @@ def build_levels(cache, rois, args, device):
             ctr = None if base == 2.0 else tuple(d // 2 for d in cache.shape[1:])
             for vol in block:
                 planes = [
-                    make_slab(vol, rois, axis=a, slices=args.slices, size=args.size, centre=ctr)
+                    make_slab(vol, rois, axis=a, slices=args.slices, size=args.size,
+                              centre=ctr, projection=args.projection)
                     for a in axes
                 ]
                 rows.append(planes[0] if len(planes) == 1 else np.stack(planes))
@@ -210,6 +211,10 @@ def main() -> None:
                          "during training rather than clamping it afterwards.")
     ap.add_argument("--tta", choices=("none", "mirror", "geom"), default="mirror",
                     help="Test-time views to average over. geom adds small rotations and shifts.")
+    ap.add_argument("--projection", default="max", choices=("max", "mean"),
+                    help="How the slices collapse. max keeps the striatal peak; mean "
+                         "integrates the whole column, which is a genuinely different "
+                         "measurement rather than a re-parameterisation of the same one.")
     ap.add_argument("--backbone", default=None,
                     help="timm model name, e.g. resnet18. Replaces SlabNet with an "
                          "ImageNet-pretrained 2D backbone over the same slab.")

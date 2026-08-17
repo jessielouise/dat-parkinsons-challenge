@@ -485,6 +485,57 @@ the slab. Strength was never the binding constraint; correlation was. A
 different encoder reading the same slab is the same information, which is the
 polar-unwrapping lesson restated with a far stronger model.
 
+### A. Rotation-corrected registration -- DONE, unnecessary
+
+`register_to_template` corrects translation only, and the fuzz test found a
+15-degree oblique affine moving a single scan's probability by 0.132. With the
+dataset spanning ten centers and our data covering seven, an unseen site's head
+positioning convention looked like a candidate mechanism for the transfer gap.
+
+Measured with `scripts/rotation_stress.py` -- rotate the registered volumes and
+re-score with the shipped fold models:
+
+    rotation   log loss      auc
+        0d       0.2730   0.9594
+        3d       0.2714   0.9589
+        6d       0.2753   0.9586
+       10d       0.2758   0.9585
+       15d       0.2812   0.9573
+
+15 degrees costs +0.0082 and 0.002 auc. **Rotation is already handled, by
+augmentation rather than by registration**: `augment2d` trains the slab with
++-8 degrees of affine rotation, so it learned the invariance instead of relying
+on the registration to remove it.
+
+The 0.132 from the fuzz test was a *single-scan* prediction shift and was
+over-read here as a performance claim. Individual predictions move under
+rotation; they do not move systematically toward error, so aggregate loss barely
+responds. Those are different quantities.
+
+### C. Preprocessing-diverse streams -- DONE, and it closes the fourth-view search
+
+Every stream shares one preprocessing pipeline, so six failed fourth views were
+all different encoders reading identical input -- the same information, which is
+why they correlated 0.87-0.95. A *mean* projection instead of the maximum is
+genuinely different information: max keeps the striatal peak, mean integrates
+the whole column including background, and they discard different things.
+
+    stream                     log loss     auc   corr w/ max slab
+    slab, max (shipped)          0.2730  0.9594                 --
+    slab, mean                   0.3859  0.9112             0.8304
+
+**It is the most decorrelated candidate ever produced here** -- 0.83 against
+0.87-0.95 for everything before it, and the mechanism is exactly the one the
+rule predicts. It still draws zero weight, in-sample and nested, because 0.9112
+is too far below the members.
+
+**Together with the pretrained backbone this closes the search.** The two
+failures bracket the requirement from opposite sides: mobilenetv3 had the
+strength (0.9554) and not the independence (0.95); the mean projection has the
+independence (0.83) and not the strength (0.9112). A fourth stream needs both
+>=~0.94 auc and <=~0.9 correlation, and seven attempts have each missed exactly
+one.
+
 ## Ruled out
 
 | idea | outcome |
