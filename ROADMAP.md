@@ -32,8 +32,10 @@ log-loss gains by ~40% when projecting; auc gains transfer 1:1.
   cannot simulate the test set, so gains must come from discrimination.
 - **The tuning surface.** Epochs, depth, width, clip, feature count and stream
   composition audited and at a local optimum.
-- **The fourth-view search.** Five attempts, all zero weight, one rule
-  explaining every failure.
+- **The fourth-view search.** Six attempts, none contributing, one rule
+  explaining every failure. The last of them (a pretrained mobilenetv3 at 0.9554
+  auc) was strong enough to qualify and still added exactly nothing nested,
+  which settles that correlation and not strength was always the constraint.
 - **Improving the slab in isolation.** Seeds, geometric TTA and label smoothing
   all move the slab's own number and none of them move the blend. The blend
   already supplies both the averaging and the calibration.
