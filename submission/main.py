@@ -29,8 +29,15 @@ with 220GB RAM and one A100. Python 3.12 only, no network, no root.
 Nothing about the test set may be logged -- not uids, not per-scan values, not
 counts of anything conditioned on the data. The rules treat that as evidence
 that samples were not processed independently, and it is grounds for
-disqualification. Progress logging is fine; logging is capped at 300 lines of
-300 characters anyway.
+disqualification.
+
+**Progress logging is NOT fine**, which this file previously claimed. Submission
+4's container log came back with eleven lines replaced by "WARNING: line
+filtered" and an explicit disqualification warning. All eleven were ours and all
+eleven were counts: the row total, a `%d/%d` progress line every 50 scans, and
+the final write. A count of test rows is a fact about the test set even though
+it says nothing about any individual scan. Log the fixed facts -- what was
+loaded, what the model is -- and nothing whose value depends on the data.
 """
 
 from __future__ import annotations
@@ -260,21 +267,35 @@ def predict_one(model, nifti_path: Path, ensemble=None) -> float:
         # Classical model alone: apply its own calibrator and clip.
         return float(model.calibrate(np.array([classical]))[0])
 
+    # Everything from here needs the CNN grids, and a failure in any of them is
+    # survivable in a way a total failure is not: the classical prediction is
+    # already computed and sitting at ~0.31 log loss, against 0.70 for the
+    # constant prior. Falling all the way to the prior when only the fine-grid
+    # resample threw would throw away a usable answer.
+    #
+    # This matters more than the raw failure rate suggests. A fallback is scored
+    # at the prior no matter what the truth is, so each one costs ~0.70 against
+    # a typical ~0.27, and every fallback receives an identical probability --
+    # which creates ties that depress AUROC as well. Forty such scans in a
+    # 1362-scan set would be +0.011 of log loss on its own.
+    try:
+        grids = {"coarse": volume}
+        if any(s["grid"] == "fine" for s in ensemble["streams"]):
+            # Only pay for the second preprocessing pass if a stream needs it.
+            from dat.highres import highres_volume
+
+            grids["fine"] = highres_volume(nifti_path, template)
+        if any(s["grid"] == "slab" for s in ensemble["streams"]):
+            # Free: a projection of the coarse volume already computed above.
+            from dat.slab import make_slab
+
+            grids["slab"] = make_slab(volume, rois)
+    except Exception:
+        return float(model.calibrate(np.array([classical]))[0])
+
     # Blend raw probabilities, then bound once. Every blend weight comes from a
     # broad, flat optimum in scripts/blend_cnn.py rather than a spike, so the
     # result does not hinge on the grid landing exactly where it did.
-    grids = {"coarse": volume}
-    if any(s["grid"] == "fine" for s in ensemble["streams"]):
-        # Only pay for the second preprocessing pass if a stream needs it.
-        from dat.highres import highres_volume
-
-        grids["fine"] = highres_volume(nifti_path, template)
-    if any(s["grid"] == "slab" for s in ensemble["streams"]):
-        # Free: a projection of the coarse volume already computed above.
-        from dat.slab import make_slab
-
-        grids["slab"] = make_slab(volume, rois)
-
     blended = (1.0 - float(ensemble["cnn_weight"])) * classical
     for stream in ensemble["streams"]:
         blended += stream["weight"] * _cnn_probability(
@@ -319,7 +340,6 @@ def _cnn_probability(stream, volume: np.ndarray, device: str) -> float:
 def main() -> None:
     log.info("Reading submission format from %s", SUBMISSION_FORMAT)
     submission = pd.read_csv(SUBMISSION_FORMAT)
-    log.info("Got %d rows to predict.", len(submission))
 
     model = load_model()
     ensemble = load_ensemble()
@@ -331,6 +351,10 @@ def main() -> None:
         try:
             preds.append(float(predict_one(model, path, ensemble)))
         except Exception:
+            # Reached only when the classical path itself failed -- a bad read,
+            # a resample that threw, a registration that could not converge.
+            # A CNN-only failure is already handled inside predict_one and
+            # returns the classical answer instead of landing here.
             # A single bad scan must never take down the whole run. Fall back
             # to the base rate and keep going.
             #
@@ -341,17 +365,27 @@ def main() -> None:
             # is reported once at the end rather than per scan.
             n_failed += 1
             preds.append(FALLBACK_PROB)
-        if i % 50 == 0:
-            log.info("  %d/%d done", i, len(submission))
-
+    # No progress logging, and no count of anything derived from the test set.
+    # Submission 4's container log came back with eleven lines replaced by
+    # "WARNING: line filtered", and the organizers warn that forbidden log
+    # content may result in disqualification. Every one of those lines was a
+    # count of test rows: the row total, a %d/%d progress line every 50 scans,
+    # and the final write. The uid and traceback were already withheld here on
+    # the same reasoning; the counts leaked anyway because they did not look
+    # like information about individual examinations.
+    #
+    # The fallback count goes with them. It is genuinely useful to us and it is
+    # still a fact about the test set, so it is not worth the risk -- the
+    # graduated fallback below is the substitute, since it makes a failure cost
+    # far less rather than merely reporting it.
     if n_failed:
-        log.warning("%d scan(s) fell back to the prior.", n_failed)
+        log.warning("One or more scans used a reduced-model fallback.")
 
     submission[PRED_COL] = np.clip(preds, 1e-6, 1 - 1e-6)
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     submission.to_csv(OUTPUT_PATH, index=False)
-    log.info("Wrote %d predictions to %s", len(submission), OUTPUT_PATH)
+    log.info("Wrote predictions to %s", OUTPUT_PATH)
 
 
 if __name__ == "__main__":
