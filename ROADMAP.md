@@ -447,6 +447,42 @@ and wrong twice. Epochs, depth, width, clip, feature count and stream
 composition are all now confirmed at a local optimum. Further gains need
 something structurally new rather than tuning.
 
+### N7. ImageNet-pretrained 2D backbone on the slab -- DONE, FAILED
+
+The reasoning that motivated it: every model here is trained from scratch on
+1362 volumes from seven scanners, so its low-level features are free to encode
+those scanners' texture, and the board says exactly that costs us -- auc 0.9638
+cross-validated against 0.9542 on the test centers, a gap constant across two
+submissions. Pretrained early layers are fitted to millions of natural images
+and to none of our scanners. And unlike MedicalNet (3D, CT/MR to SPECT), the
+slab is already a 72x72 image, which is what a 2D backbone consumes.
+
+    model                        params   log loss     auc   corr w/ slab
+    SlabNet (shipped)              248k     0.2751  0.9589             --
+    mobilenetv3_small_100 pre      1.5M     0.3821  0.9554         0.9508
+    resnet18 pretrained           11.2M     0.3047  0.9512         0.9512
+    resnet18 random init          11.2M     0.2936  0.9468             --
+
+**Pretraining works and cannot be used.** The random-init control is what makes
+that statable: same architecture, same schedule, +0.0044 auc from ImageNet
+weights alone. The effect is real. It is also swamped, because auc is monotone
+*decreasing* in model size across all four rows -- 0.9468, 0.9512, 0.9554,
+0.9589 -- which is the capacity audit's finding arriving by a new route.
+
+**And correlation closes it regardless of capacity.** As a fourth stream the
+pretrained resnet18 drew exactly zero weight at every point tested. mobilenetv3
+did draw w=0.10 in-sample for 0.0005, which is below the ~0.001 retrain noise
+floor; the paired CI is [-0.0023,+0.0011], and nesting the weight choice per
+center takes it to **exactly +0.0000**. That 0.0005 was the selection bias.
+
+**Why this is the most informative fourth-view failure of the six.** Every
+previous one could be dismissed as too weak -- extrastriatal 0.60 auc, sagittal
+0.80, MedicalNet 0.90, against members at 0.94-0.96. mobilenetv3 at 0.9554 is
+squarely in range and still contributes nothing, because it correlates 0.95 with
+the slab. Strength was never the binding constraint; correlation was. A
+different encoder reading the same slab is the same information, which is the
+polar-unwrapping lesson restated with a far stronger model.
+
 ## Ruled out
 
 | idea | outcome |
@@ -467,6 +503,8 @@ something structurally new rather than tuning.
 | extrastriatal signal | 0.6016 auc, zero weight; **correlates 0.15-0.20 -- genuinely independent and nearly empty** |
 | label smoothing (N4) | +0.0124 worse in the blend; the blend is already a calibration stage |
 | geometric TTA (N5) | wins standalone at every spacing, ties in the blend everywhere |
+| geometry-conditioned blend (N2) | +0.0082 nested; per-group weights are noise, not geometry |
+| ImageNet-pretrained backbones (N7) | pretraining is real (+0.0044 auc) and swamped by capacity; correlates 0.95 with the slab |
 
 ## Rules that have earned their place
 
@@ -485,6 +523,11 @@ something structurally new rather than tuning.
   MedicalNet at 0.90 auc and 0.82. All three drew exactly zero weight against a
   blend whose members sit at 0.94-0.96. A candidate needs to be close to the
   existing streams in strength before its independence buys anything.
+- **Strength was never the binding constraint on a fourth view; correlation
+  was.** Five failures were dismissible as too weak (extrastriatal 0.60 auc,
+  sagittal 0.80, MedicalNet 0.90). A pretrained mobilenetv3 at 0.9554 sits
+  squarely among the members and still contributes exactly nothing nested,
+  because it correlates 0.95 with the slab.
 - **Decorrelation comes from different information, not different
   parameterization.** Polar unwrapping changes how the striatum is described
   completely -- radius and angle instead of x and y -- and correlates 0.87-0.91

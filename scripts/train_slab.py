@@ -93,10 +93,25 @@ def build_levels(cache, rois, args, device):
     return levels, spacings
 
 
+def make_model(X, arch, backbone=None, device="cuda"):
+    """SlabNet by default; a pretrained 2D backbone when one is named.
+
+    Kept behind a flag so the shipped path is byte-identical when --backbone is
+    absent -- the slab carries 0.60 of the blend and is not worth destabilising
+    for an experiment.
+    """
+    in_ch = X.shape[1] if X.ndim == 4 else 1
+    if backbone is None:
+        return SlabNet(in_channels=in_ch, **(arch or {})).to(device)
+    from dat.pretrained2d import Backbone2D
+
+    return Backbone2D(in_channels=in_ch, **backbone).to(device)
+
+
 def train_one(X, y, train_idx, epochs, batch_size, lr, device, seed, levels=None, polar=False,
-              arch=None, smoothing=0.0):
+              arch=None, smoothing=0.0, backbone=None):
     torch.manual_seed(seed)
-    model = SlabNet(in_channels=X.shape[1] if X.ndim == 4 else 1, **(arch or {})).to(device)
+    model = make_model(X, arch, backbone, device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     steps = max(1, len(train_idx) // batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * steps, pct_start=0.25)
@@ -195,6 +210,18 @@ def main() -> None:
                          "during training rather than clamping it afterwards.")
     ap.add_argument("--tta", choices=("none", "mirror", "geom"), default="mirror",
                     help="Test-time views to average over. geom adds small rotations and shifts.")
+    ap.add_argument("--backbone", default=None,
+                    help="timm model name, e.g. resnet18. Replaces SlabNet with an "
+                         "ImageNet-pretrained 2D backbone over the same slab.")
+    ap.add_argument("--img-size", type=int, default=224,
+                    help="Resize the slab before the backbone. ImageNet features are learned "
+                         "at ~224px and 72px puts the striatum at a scale they never saw.")
+    ap.add_argument("--freeze-stages", type=int, default=0,
+                    help="Freeze this many leading stages, BatchNorm included. 11M parameters "
+                         "against 1362 images will otherwise overwrite the transferred features.")
+    ap.add_argument("--no-pretrained", action="store_true",
+                    help="Same architecture, random init -- the control that separates "
+                         "'pretraining helped' from 'a bigger model helped'.")
     ap.add_argument("--multires", action="store_true",
                     help="Train on slabs resampled through several native spacings.")
     args = ap.parse_args()
@@ -207,6 +234,17 @@ def main() -> None:
     }
     if len(arch["widths"]) != len(arch["blocks"]):
         raise SystemExit("--widths and --blocks must have the same number of stages")
+    backbone = None
+    if args.backbone:
+        backbone = {
+            "name": args.backbone,
+            "pretrained": not args.no_pretrained,
+            "img_size": args.img_size,
+            "dropout": args.dropout,
+            "freeze_stages": args.freeze_stages,
+        }
+        backbone["drop_rate"] = backbone.pop("dropout")
+
     n_par = sum(p.numel() for p in SlabNet(**arch).parameters())
     print(f"device: {device}  torch {torch.__version__}")
     print(f"arch widths={arch['widths']} blocks={arch['blocks']} dropout={args.dropout} "
@@ -244,7 +282,7 @@ def main() -> None:
         logits = []
         for seed in range(args.seeds):
             model = train_one(X, y, train_idx, args.epochs, args.batch_size, args.lr, device, seed,
-                              levels, args.polar, arch, args.label_smoothing)
+                              levels, args.polar, arch, args.label_smoothing, backbone)
             logits.append(predict(model, X[val_idx], device, polar=args.polar, tta=args.tta))
             torch.save(
                 {kk: v.cpu() for kk, v in model.state_dict().items()},
@@ -271,7 +309,7 @@ def main() -> None:
     print("\nRefitting on all data...")
     for seed in range(args.seeds):
         model = train_one(X, y, np.arange(len(y)), args.epochs, args.batch_size, args.lr, device, seed,
-                          levels, args.polar, arch, args.label_smoothing)
+                          levels, args.polar, arch, args.label_smoothing, backbone)
         torch.save(
             {kk: v.cpu() for kk, v in model.state_dict().items()},
             data_dir / f"{args.tag}_full_seed{seed}.pt",
