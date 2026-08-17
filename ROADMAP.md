@@ -189,11 +189,13 @@ same confidence costs more on a harder population, so part of every log-loss
 gain evaporates in transit. Future board projections should discount CV log-loss
 gains by ~40%.
 
-Applying that discount: N6 at 0.002-0.004 CV is 0.0012-0.0025 on the board, N2
-at 0.002-0.005 is 0.0012-0.0030. Both landing well puts 0.2657 at roughly
-0.260-0.263, which is #10-#11. **The podium at 0.2482 needs 0.0175 on the board,
-about 0.029 of CV improvement, and nothing measured supplies it. Top-10 is the
-honest target.**
+Applying that discount: N6 is 0.0012-0.0025 on the board. **N2 has since been
+measured and is worse, not better** (see below), so it contributes nothing.
+
+That leaves N6 as the only live item, worth about 0.002, putting 0.2657 at
+roughly 0.264 -- one place, maybe two. **Top-10 is no longer the honest target;
+#12-#14 is.** The podium needs 0.0175 on the board and nothing measured comes
+close. Every idea on the 2026-08-09 list has now been tested.
 
 ### What this means for the board, which is scored on log loss
 
@@ -563,7 +565,45 @@ giving an existing strong model a measurement it lacked, not by adding a model.
 
 Cheap: SlabNet already takes `in_channels`, used by the polar experiment.
 
-### N2. Condition the blend on scan geometry
+### N2. Condition the blend on scan geometry -- DONE, FAILED badly
+
+**The premise is false: optimal weights do not vary with spacing.** In-sample
+per-group optima, (classical, cnn, slab):
+
+    spacing     n    weights              in-sample gain
+      -1.0     89    0.75 / 0.05 / 0.20          +0.0244
+      1.47     25    0.45 / 0.00 / 0.55          +0.0089
+       2.3    207    0.15 / 0.25 / 0.60          +0.0018
+       2.4    149    1.00 / 0.00 / 0.00          +0.0371
+      2.46    528    0.00 / 0.15 / 0.85          +0.0070
+       3.3     39    0.00 / 0.35 / 0.65          +0.0252
+       3.9    325    0.20 / 0.50 / 0.30          +0.0069
+
+No monotone relationship of any kind, and the hypothesis -- that the slab
+deserves more weight on coarse scans, where projection suppresses noise -- has
+the finest spacing at 0.55 and the coarsest at 0.30, with 0.85 in the middle.
+The decisive pair is 2.4 and 2.46: nearly identical acquisitions, 149 and 528
+scans, choosing opposite extremes (1.00/0/0 against 0/0.15/0.85). That is noise,
+not geometry.
+
+**Nested, the apparent gains invert.** Choosing the spacing-to-weight mapping on
+six centers and applying it to the seventh:
+
+    shipped fixed weights           0.2447
+    spacing-conditioned, linear     0.2529   +0.0082  CI [+0.0014,+0.0153]
+    spacing-conditioned, nearest    0.3040   +0.0593  CI [+0.0402,+0.0797]
+
+Both clearly worse. Nearest-spacing is catastrophic because transplanting one
+group's noisy weights onto an unseen center is actively harmful; the linear form
+is worse by less only because it smooths most of the noise away, and what
+survives still costs 0.008.
+
+**This is the selection-bias warning made concrete.** Item 4 measured +0.0058 of
+bias from choosing three weights once. N2 chooses them per spacing group, and
+the cost scales accordingly. Note also that `infer_center` groups on `zoom_x`,
+so conditioning the blend on spacing is very nearly conditioning it on center --
+N2 was per-center weights wearing a legitimate-at-test-time disguise, and per
+item 4 five of seven centers agree on the same weights anyway.
 
 Blend weights are fixed, but the full holdout showed the optimal weights differ
 per center -- (0.3,0.15,0.55) for five centers, (0.4,0.25,0.35) when 2.46 is
