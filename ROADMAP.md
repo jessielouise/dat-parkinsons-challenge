@@ -61,6 +61,63 @@ held exactly constant at 0.0096. See "Submission 4" below. Discrimination
 transfers perfectly and confidence does not, which is the sharpest statement of
 where the remaining board loss lives.
 
+## The log-loss budget, 2026-08-17
+
+Measured by `scripts/loss_budget.py`, after the idea list emptied. The question
+was how much room any remaining idea could possibly have, rather than which idea
+to try next.
+
+Log loss splits into what the ranking forces and what confidence adds. The first
+is bounded by degrading our out-of-fold ranking with noise until its auc matches
+a target, then fitting isotonic *in sample* -- optimistic by construction, so it
+is a true lower bound.
+
+    auc      best possible log loss
+    0.9632   0.2298
+    0.9617   0.2364
+    0.9551   0.2541
+    0.9516   0.2645
+
+Board sub 4 is 0.2657 at auc 0.9542, where the floor is about **0.2579**.
+
+**Calibration headroom is at most 0.0078, and really less** -- the floor is
+optimistic. That is the entire budget for every calibration idea combined, and
+it explains why the recent run of ties and small losses is not bad luck: most
+ideas were competing for less room than the noise in the measurement.
+
+The other direction is worse:
+
+    top-5  (0.2560)  needs auc 0.9568   (+0.0026 on the board)
+    podium (0.2482)  needs auc 0.9573   (+0.0031)
+
+Both need auc the label ceiling says is not there. So the honest budget is
+**calibration only, worth up to 0.0078, landing around 0.258 and roughly #8-10**.
+
+### What this makes the next submission
+
+Temperature is the one lever with evidence behind it and it has never been
+scored. The 3-centre/4-centre experiment is the strongest result in the repo:
+unseen centres cost 0.001 auc and +0.056 log loss, so ranking survives and
+confidence collapses, and the optimal temperature came out above 1 in every
+split. The board shows the same asymmetry -- auc gap constant at 0.0096, log-loss
+gap growing.
+
+Two outcomes, both worth the slot:
+
+- **~0.258-0.262** -- unseen-centre evidence was right, and the next submission
+  raises the temperature toward the measured 1.40.
+- **~0.268** -- seen-centre evidence was right, calibration is dead, and 0.2657
+  is the practical ceiling.
+
+### A packaging trap worth remembering
+
+`submission.zip` on disk was built at 12:44 and the temperature commit landed at
+17:36, so the bundle contained **no temperature at all** -- submitting it would
+have silently re-run submission 4 and answered nothing. The zip is gitignored,
+so `git status` being clean says nothing about whether the bundle is current.
+**Rebuild before every submission and check the config inside the zip**, not the
+config in the working tree.
+
 ## The ceiling on this label set
 
 Measured 2026-08-12 by `scripts/label_ceiling.py`, after label smoothing and
